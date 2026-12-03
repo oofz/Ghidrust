@@ -172,11 +172,27 @@ pub fn load_vars_file(path: &Path) -> Vars {
 }
 
 pub fn load_rule_pack(path: &Path) -> Result<CompiledRuleset, RuleError> {
+    if path.is_dir() {
+        let mut texts = Vec::new();
+        crate::install::collect_rules_dir(path, &mut texts).map_err(|e| RuleError {
+            code: "io".into(),
+            message: e,
+        })?;
+        if texts.is_empty() {
+            return Err(RuleError {
+                code: "empty".into(),
+                message: format!("no .rules files found in directory: {}", path.display()),
+            });
+        }
+        let vars = crate::install::load_vars_for_path(path);
+        return Ok(compile_rules_with(&texts.join("\n"), &vars));
+    }
     let text = std::fs::read_to_string(path).map_err(|e| RuleError {
         code: "io".into(),
         message: e.to_string(),
     })?;
-    Ok(compile_rules(&text))
+    let vars = crate::install::load_vars_for_path(path);
+    Ok(compile_rules_with(&text, &vars))
 }
 
 pub fn compile_rules(text: &str) -> CompiledRuleset {
@@ -744,5 +760,53 @@ alert tcp any any -> any any (msg:"p"; pcre:"/PAY[0-9]{3}/"; sid:2000005;)
         let set = compile_rules(text);
         assert_eq!(set.rules.len(), 1, "{:?}", set.skipped);
         assert!(set.rules[0].src.contains("10.0.0.0/8"));
+    }
+
+    #[test]
+    fn load_rule_pack_supports_directory_and_vars() {
+        let dir = std::env::temp_dir().join(format!(
+            "gnr-pack-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("rules")).unwrap();
+        std::fs::write(dir.join("ghidrust.vars"), "CUSTOM_NET: 192.0.2.0/24\n").unwrap();
+        std::fs::write(
+            dir.join("rules").join("a.rules"),
+            r#"alert tcp $CUSTOM_NET any -> any any (msg:"custom var"; content:"EVIL"; sid:3000001;)"#,
+        )
+        .unwrap();
+        let set = load_rule_pack(&dir).expect("directory pack should load");
+        assert_eq!(set.rules.len(), 1, "{:?}", set.skipped);
+        assert_eq!(set.rules[0].sid, 3000001);
+        assert_eq!(set.rules[0].src, "192.0.2.0/24");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_rule_pack_empty_directory_returns_clean_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "gnr-pack-empty-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = load_rule_pack(&dir).unwrap_err();
+        assert_eq!(err.code, "empty");
+        assert!(err.message.contains("no .rules files"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_rule_pack_missing_file_returns_io_error() {
+        let missing = std::env::temp_dir().join("gnr-definitely-missing-rules-file.rules");
+        let err = load_rule_pack(&missing).unwrap_err();
+        assert_eq!(err.code, "io");
     }
 }

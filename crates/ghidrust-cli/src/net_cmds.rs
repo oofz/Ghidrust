@@ -10,13 +10,13 @@ use ghidrust_net_correlate::{
     compile_playbook, execute_closed_loop, execute_playbook_offline, playbook_to_mcp_chain,
 };
 use ghidrust_net_detect::{
-    attr_owners_from_conns, compile_rules_text, detect_capture_file, detect_frames, detect_new_frames,
-    last_alerts, load_rules,
+    attr_owners_from_conns, detect_capture_file, detect_frames, detect_new_frames, last_alerts,
+    load_rules,
 };
 use ghidrust_net_flow::Frame;
 use ghidrust_net_parse::extract_pivots;
 use ghidrust_net_rules::{
-    compile_rules, install_et_open, list_rules_json, load_active_ruleset, CompiledRuleset,
+    install_et_open, list_rules_json, load_active_ruleset, load_rule_pack, CompiledRuleset,
     InstallOpts,
 };
 use ghidrust_net_schema::{
@@ -85,7 +85,7 @@ fn print_net_help() {
            ghidrust net flows <session_id> [--max N] [--json]\n\
            ghidrust net rules update et-open [--from-archive FILE] [--url URL] [--et-version V] [--dest DIR] [--json]\n\
            ghidrust net rules list [--json]\n\
-           ghidrust net rules check|load --path FILE [--json]\n\
+           ghidrust net rules check|load --path PATH [--json]\n\
            ghidrust net ids [--once|status] [--replay FILE] [--json]\n\
            ghidrust net ids follow [--iface NAME] [--json]\n\
            ghidrust net ids block --ip IP --port N [--proto tcp] --confirm [--json]\n\
@@ -690,12 +690,11 @@ fn cmd_rules(args: &[String], json: bool) -> ExitCode {
         }
         "load" | "check" => {
             let Some(path) = opt(args, "path").or_else(|| args.get(1).cloned()) else {
-                eprintln!("usage: ghidrust net rules check --path FILE");
+                eprintln!("usage: ghidrust net rules check --path PATH");
                 return ExitCode::from(2);
             };
-            match std::fs::read_to_string(&path) {
-                Ok(text) => {
-                    let set = compile_rules(&text);
+            match load_rule_pack(std::path::Path::new(&path)) {
+                Ok(set) => {
                     print_val(
                         &json!({
                             "ok": true,
@@ -929,8 +928,7 @@ pub fn mcp_net(tool: &str, args: &Value, mode: AgentMode) -> Result<String, Stri
                 .get("path")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "path required".to_string())?;
-            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-            let set = compile_rules_text(&text)?;
+            let set = load_rule_pack(std::path::Path::new(path)).map_err(|e| e.to_string())?;
             Ok(serde_json::to_string_pretty(&json!({
                 "ok": true,
                 "path": path,
