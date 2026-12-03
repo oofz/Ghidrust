@@ -3375,11 +3375,17 @@ impl Shell {
             label,
             ink,
             on,
-            cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+            cx.listener(move |this, _: &MouseUpEvent, window, cx| {
                 if this.bottom_tab == which {
                     this.bottom_focus = !this.bottom_focus;
                 } else {
                     this.bottom_tab = which.to_string();
+                }
+                if this.bottom_tab == "grok" && this.grok_accepts_keys() {
+                    this.capture_line = false;
+                    this.grok_focus.focus(window);
+                } else if this.bottom_tab == "console" {
+                    this.focus.focus(window);
                 }
                 cx.notify();
             }),
@@ -3394,8 +3400,9 @@ impl Shell {
                 "grok-stop",
                 "Stop",
                 ink,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                cx.listener(|this, _: &MouseUpEvent, window, cx| {
                     this.stop_grok();
+                    this.focus.focus(window);
                     cx.notify();
                 }),
             ));
@@ -3415,8 +3422,11 @@ impl Shell {
                 "Copy",
                 ink,
                 false,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                cx.listener(|this, _: &MouseUpEvent, window, cx| {
                     this.copy_terminal(cx);
+                    if this.grok_accepts_keys() {
+                        this.grok_focus.focus(window);
+                    }
                     cx.notify();
                 }),
             ));
@@ -3425,16 +3435,12 @@ impl Shell {
                 "Paste",
                 ink,
                 false,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if let Some(item) = cx.read_from_clipboard() {
-                        if let Some(text) = item.text() {
-                            if let Some(session) = &this.grok {
-                                session.write_bytes(text.as_bytes());
-                                this.note(format!("Pasted {} chars to Grok", text.len()));
-                            }
-                        }
-                    } else {
+                cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    if !this.paste_grok(cx) {
                         this.note("Clipboard is empty");
+                    }
+                    if this.grok_accepts_keys() {
+                        this.grok_focus.focus(window);
                     }
                     cx.notify();
                 }),
@@ -3507,7 +3513,7 @@ impl Shell {
         let screen = self.grok.as_ref().map(super::terminal_screen);
         div()
             .id("grok-term")
-            .track_focus(&self.focus)
+            .track_focus(&self.grok_focus)
             .flex()
             .flex_col()
             .flex_1()
@@ -3520,15 +3526,19 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
-                    this.focus.focus(window);
+                    this.capture_line = false;
+                    this.menu_open.clear();
+                    this.gear_open = false;
+                    this.conn_ctx_menu = None;
+                    this.reverse_ctx_menu = None;
+                    this.grok_focus.focus(window);
                     cx.notify();
                 }),
             )
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, _cx| {
-                if let Some(bytes) = super::pty_bytes(&ev.keystroke) {
-                    if let Some(session) = &this.grok {
-                        session.write_bytes(&bytes);
-                    }
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if this.handle_grok_key(&ev.keystroke, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .children(match screen {
@@ -3541,7 +3551,9 @@ impl Shell {
                             text,
                             ink,
                             hot,
-                            cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            cx.listener(move |this, _: &MouseUpEvent, window, cx| {
+                                this.capture_line = false;
+                                this.grok_focus.focus(window);
                                 this.select_term_row(i);
                                 cx.notify();
                             }),

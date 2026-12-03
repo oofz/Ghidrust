@@ -151,6 +151,23 @@ impl GrokTermSession {
         let _ = self.cmd_tx.send(HostCmd::Write(data.to_vec()));
     }
 
+    /// Write pasted clipboard text, wrapping in DECSET 2004 bracketed paste
+    /// markers when the running TUI enabled bracketed paste mode.
+    pub fn write_paste(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let bracketed = self
+            .grid
+            .lock()
+            .map(|g| g.bracketed_paste)
+            .unwrap_or(false);
+        let bytes = format_paste_bytes(text, bracketed);
+        if !bytes.is_empty() {
+            self.write_bytes(&bytes);
+        }
+    }
+
     /// Copy current host selection to the system clipboard. Returns `true` if
     /// non-empty text was copied.
     pub fn copy_selection_to_clipboard(&self, ctx: &Context) -> bool {
@@ -333,7 +350,14 @@ pub fn encode_key(key: egui::Key, modifiers: egui::Modifiers) -> Option<Vec<u8>>
             }
             return Some(vec![b'\t']);
         }
-        Key::Backspace => return Some(vec![0x7f]),
+        Key::Backspace => {
+            return Some(match (ctrl, alt) {
+                (true, true) => vec![0x1b, 0x08],
+                (true, false) => vec![0x08],
+                (false, true) => vec![0x1b, 0x7f],
+                (false, false) => vec![0x7f],
+            });
+        }
         Key::Escape => return Some(vec![0x1b]),
         _ => {}
     }
@@ -361,10 +385,165 @@ pub fn encode_key(key: egui::Key, modifiers: egui::Modifiers) -> Option<Vec<u8>>
             let ch = if shift { c.to_ascii_uppercase() } else { c };
             return Some(vec![0x1b, ch as u8]);
         }
+        if key == Key::Space {
+            return Some(vec![0x1b, b' ']);
+        }
     }
 
     // Function keys (optionally with modifiers via CSI)
     encode_fn_key(key, ctrl, alt, shift)
+}
+
+/// Format pasted text for a PTY, stripping nested end-paste markers when bracketed.
+pub fn format_paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if !bracketed {
+        return text.as_bytes().to_vec();
+    }
+    let sanitized = text.replace("\x1b[201~", "");
+    let mut out = Vec::with_capacity(12 + sanitized.len());
+    out.extend_from_slice(b"\x1b[200~");
+    out.extend_from_slice(sanitized.as_bytes());
+    out.extend_from_slice(b"\x1b[201~");
+    out
+}
+
+/// Encode a GPUI keystroke (`key`, `key_char`, and modifiers) into PTY bytes.
+///
+/// Matches [`encode_key`] + [`super::view`] terminal parity (Space on Windows where
+/// GPUI sets `key: "space"` with `key_char: None`, modified Enter/Tab/Backspace,
+/// xterm navigation & F1..F12 modifiers, C0 control chords, Alt chords, and
+/// printable UTF-8/ASCII fallback). Pure Rust so unit tests run on every OS.
+#[cfg_attr(not(feature = "gpui-shell"), allow(dead_code))]
+pub fn encode_gpui_key(
+    name: &str,
+    key_char: Option<&str>,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    platform: bool,
+) -> Option<Vec<u8>> {
+    let ctrl = ctrl || platform;
+    let key_char = key_char.filter(|s| !s.is_empty());
+
+    match name {
+        "space" => {
+            return Some(match (ctrl, alt) {
+                (true, true) => vec![0x1b, 0x00],
+                (true, false) => vec![0x00],
+                (false, true) => vec![0x1b, b' '],
+                (false, false) => vec![b' '],
+            });
+        }
+        "enter" | "return" => {
+            if ctrl {
+                return Some(b"\x1b[27;5;13~".to_vec());
+            }
+            if alt || shift {
+                return Some(b"\x1b\r".to_vec());
+            }
+            return Some(vec![b'\r']);
+        }
+        "tab" => {
+            if shift {
+                return Some(b"\x1b[Z".to_vec());
+            }
+            if alt && !ctrl {
+                return Some(b"\x1b\t".to_vec());
+            }
+            return Some(vec![b'\t']);
+        }
+        "backtab" => return Some(b"\x1b[Z".to_vec()),
+        "backspace" => {
+            return Some(match (ctrl, alt) {
+                (true, true) => vec![0x1b, 0x08],
+                (true, false) => vec![0x08],
+                (false, true) => vec![0x1b, 0x7f],
+                (false, false) => vec![0x7f],
+            });
+        }
+        "escape" => return Some(vec![0x1b]),
+        _ => {}
+    }
+
+    if let Some(bytes) = encode_nav_name(name, ctrl, alt, shift) {
+        return Some(bytes);
+    }
+    if let Some(bytes) = encode_fn_name(name, ctrl, alt, shift) {
+        return Some(bytes);
+    }
+
+    if ctrl {
+        if let Some(c0) = encode_ctrl_name(name) {
+            return Some(if alt { vec![0x1b, c0] } else { vec![c0] });
+        }
+        return None;
+    }
+
+    if alt {
+        if let Some(ch) = key_char {
+            if !ch.chars().all(char::is_control) {
+                let mut out = Vec::with_capacity(1 + ch.len());
+                out.push(0x1b);
+                out.extend_from_slice(ch.as_bytes());
+                return Some(out);
+            }
+        }
+        if let Some(ch) = single_printable_char(name, shift) {
+            let mut out = Vec::with_capacity(5);
+            out.push(0x1b);
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            return Some(out);
+        }
+        return None;
+    }
+
+    if let Some(ch) = key_char {
+        return Some(ch.as_bytes().to_vec());
+    }
+    single_printable_char(name, shift).map(|ch| {
+        let mut buf = [0u8; 4];
+        ch.encode_utf8(&mut buf).as_bytes().to_vec()
+    })
+}
+
+#[cfg_attr(not(feature = "gpui-shell"), allow(dead_code))]
+fn single_printable_char(name: &str, shift: bool) -> Option<char> {
+    let mut chars = name.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() || ch.is_control() {
+        return None;
+    }
+    Some(if shift && ch.is_ascii_lowercase() {
+        ch.to_ascii_uppercase()
+    } else {
+        ch
+    })
+}
+
+#[cfg_attr(not(feature = "gpui-shell"), allow(dead_code))]
+fn encode_ctrl_name(name: &str) -> Option<u8> {
+    if name.len() == 1 {
+        let b = name.as_bytes()[0];
+        if b.is_ascii_alphabetic() {
+            let c0 = b.to_ascii_uppercase().wrapping_sub(b'@');
+            if (1..=26).contains(&c0) {
+                return Some(c0);
+            }
+        }
+    }
+    match name {
+        "@" | "2" => Some(0x00),
+        "[" => Some(0x1b),
+        "\\" => Some(0x1c),
+        "]" => Some(0x1d),
+        "^" | "6" => Some(0x1e),
+        "_" | "-" | "/" => Some(0x1f),
+        _ => None,
+    }
 }
 
 fn xterm_mod_param(ctrl: bool, alt: bool, shift: bool) -> u8 {
@@ -372,9 +551,27 @@ fn xterm_mod_param(ctrl: bool, alt: bool, shift: bool) -> u8 {
     1 + (u8::from(shift)) + (u8::from(alt) * 2) + (u8::from(ctrl) * 4)
 }
 
+fn encode_nav_spec(
+    plain: &[u8],
+    final_ch: Option<char>,
+    tilde_code: Option<u8>,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+) -> Option<Vec<u8>> {
+    let mod_n = xterm_mod_param(ctrl, alt, shift);
+    if mod_n == 1 {
+        return Some(plain.to_vec());
+    }
+    if let Some(code) = tilde_code {
+        return Some(format!("\x1b[{code};{mod_n}~").into_bytes());
+    }
+    let ch = final_ch?;
+    Some(format!("\x1b[1;{mod_n}{ch}").into_bytes())
+}
+
 fn encode_nav_key(key: egui::Key, ctrl: bool, alt: bool, shift: bool) -> Option<Vec<u8>> {
     use egui::Key;
-    let mod_n = xterm_mod_param(ctrl, alt, shift);
     let (plain, final_ch, tilde_code): (&[u8], Option<char>, Option<u8>) = match key {
         Key::ArrowUp => (b"\x1b[A", Some('A'), None),
         Key::ArrowDown => (b"\x1b[B", Some('B'), None),
@@ -388,19 +585,38 @@ fn encode_nav_key(key: egui::Key, ctrl: bool, alt: bool, shift: bool) -> Option<
         Key::Delete => (b"\x1b[3~", None, Some(3)),
         _ => return None,
     };
+    encode_nav_spec(plain, final_ch, tilde_code, ctrl, alt, shift)
+}
+
+#[cfg_attr(not(feature = "gpui-shell"), allow(dead_code))]
+fn encode_nav_name(name: &str, ctrl: bool, alt: bool, shift: bool) -> Option<Vec<u8>> {
+    let (plain, final_ch, tilde_code): (&[u8], Option<char>, Option<u8>) = match name {
+        "up" => (b"\x1b[A", Some('A'), None),
+        "down" => (b"\x1b[B", Some('B'), None),
+        "right" => (b"\x1b[C", Some('C'), None),
+        "left" => (b"\x1b[D", Some('D'), None),
+        "home" => (b"\x1b[H", Some('H'), None),
+        "end" => (b"\x1b[F", Some('F'), None),
+        "pageup" => (b"\x1b[5~", None, Some(5)),
+        "pagedown" => (b"\x1b[6~", None, Some(6)),
+        "insert" => (b"\x1b[2~", None, Some(2)),
+        "delete" => (b"\x1b[3~", None, Some(3)),
+        _ => return None,
+    };
+    encode_nav_spec(plain, final_ch, tilde_code, ctrl, alt, shift)
+}
+
+fn encode_fn_spec(plain: &[u8], code: u8, ctrl: bool, alt: bool, shift: bool) -> Vec<u8> {
+    let mod_n = xterm_mod_param(ctrl, alt, shift);
     if mod_n == 1 {
-        return Some(plain.to_vec());
+        plain.to_vec()
+    } else {
+        format!("\x1b[{code};{mod_n}~").into_bytes()
     }
-    if let Some(code) = tilde_code {
-        return Some(format!("\x1b[{code};{mod_n}~").into_bytes());
-    }
-    let ch = final_ch?;
-    Some(format!("\x1b[1;{mod_n}{ch}").into_bytes())
 }
 
 fn encode_fn_key(key: egui::Key, ctrl: bool, alt: bool, shift: bool) -> Option<Vec<u8>> {
     use egui::Key;
-    let mod_n = xterm_mod_param(ctrl, alt, shift);
     let (plain, code): (&[u8], u8) = match key {
         Key::F1 => (b"\x1bOP", 11),
         Key::F2 => (b"\x1bOQ", 12),
@@ -416,11 +632,27 @@ fn encode_fn_key(key: egui::Key, ctrl: bool, alt: bool, shift: bool) -> Option<V
         Key::F12 => (b"\x1b[24~", 24),
         _ => return None,
     };
-    if mod_n == 1 {
-        Some(plain.to_vec())
-    } else {
-        Some(format!("\x1b[{code};{mod_n}~").into_bytes())
-    }
+    Some(encode_fn_spec(plain, code, ctrl, alt, shift))
+}
+
+#[cfg_attr(not(feature = "gpui-shell"), allow(dead_code))]
+fn encode_fn_name(name: &str, ctrl: bool, alt: bool, shift: bool) -> Option<Vec<u8>> {
+    let (plain, code): (&[u8], u8) = match name {
+        "f1" => (b"\x1bOP", 11),
+        "f2" => (b"\x1bOQ", 12),
+        "f3" => (b"\x1bOR", 13),
+        "f4" => (b"\x1bOS", 14),
+        "f5" => (b"\x1b[15~", 15),
+        "f6" => (b"\x1b[17~", 17),
+        "f7" => (b"\x1b[18~", 18),
+        "f8" => (b"\x1b[19~", 19),
+        "f9" => (b"\x1b[20~", 20),
+        "f10" => (b"\x1b[21~", 21),
+        "f11" => (b"\x1b[23~", 23),
+        "f12" => (b"\x1b[24~", 24),
+        _ => return None,
+    };
+    Some(encode_fn_spec(plain, code, ctrl, alt, shift))
 }
 
 fn key_to_char(key: egui::Key) -> Option<char> {
@@ -499,5 +731,327 @@ mod encode_tests {
             ..Default::default()
         };
         assert_eq!(encode_key(Key::Tab, m), Some(b"\x1b[Z".to_vec()));
+    }
+
+    #[test]
+    fn gpui_space_plain_shift_ctrl_alt() {
+        // Windows GPUI sends key="space" with key_char=None
+        assert_eq!(
+            encode_gpui_key("space", None, false, false, false, false),
+            Some(vec![b' '])
+        );
+        // macOS/Linux GPUI sends key="space" with key_char=Some(" ")
+        assert_eq!(
+            encode_gpui_key("space", Some(" "), false, false, false, false),
+            Some(vec![b' '])
+        );
+        // Shift+Space still writes an ASCII space
+        assert_eq!(
+            encode_gpui_key("space", None, false, false, true, false),
+            Some(vec![b' '])
+        );
+        // Ctrl+Space -> NUL
+        assert_eq!(
+            encode_gpui_key("space", None, true, false, false, false),
+            Some(vec![0x00])
+        );
+        // Alt+Space -> ESC + space
+        assert_eq!(
+            encode_gpui_key("space", None, false, true, false, false),
+            Some(vec![0x1b, b' '])
+        );
+    }
+
+    #[test]
+    fn gpui_enter_tab_backspace_escape() {
+        assert_eq!(
+            encode_gpui_key("enter", None, false, false, false, false),
+            Some(vec![b'\r'])
+        );
+        assert_eq!(
+            encode_gpui_key("return", Some("\n"), false, false, false, false),
+            Some(vec![b'\r'])
+        );
+        assert_eq!(
+            encode_gpui_key("enter", None, false, false, true, false),
+            Some(b"\x1b\r".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("enter", None, false, true, false, false),
+            Some(b"\x1b\r".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("enter", None, true, false, false, false),
+            Some(b"\x1b[27;5;13~".to_vec())
+        );
+
+        assert_eq!(
+            encode_gpui_key("tab", None, false, false, false, false),
+            Some(vec![b'\t'])
+        );
+        assert_eq!(
+            encode_gpui_key("tab", Some("\t"), false, false, true, false),
+            Some(b"\x1b[Z".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("backtab", None, false, false, false, false),
+            Some(b"\x1b[Z".to_vec())
+        );
+
+        assert_eq!(
+            encode_gpui_key("backspace", None, false, false, false, false),
+            Some(vec![0x7f])
+        );
+        assert_eq!(
+            encode_gpui_key("backspace", None, false, true, false, false),
+            Some(vec![0x1b, 0x7f])
+        );
+        assert_eq!(
+            encode_gpui_key("backspace", None, true, false, false, false),
+            Some(vec![0x08])
+        );
+        assert_eq!(
+            encode_gpui_key("escape", None, false, false, false, false),
+            Some(vec![0x1b])
+        );
+    }
+
+    #[test]
+    fn gpui_nav_keys_plain_and_modified() {
+        let plain_cases: &[(&str, &[u8])] = &[
+            ("up", b"\x1b[A"),
+            ("down", b"\x1b[B"),
+            ("right", b"\x1b[C"),
+            ("left", b"\x1b[D"),
+            ("home", b"\x1b[H"),
+            ("end", b"\x1b[F"),
+            ("pageup", b"\x1b[5~"),
+            ("pagedown", b"\x1b[6~"),
+            ("insert", b"\x1b[2~"),
+            ("delete", b"\x1b[3~"),
+        ];
+        for (name, expected) in plain_cases {
+            assert_eq!(
+                encode_gpui_key(name, None, false, false, false, false),
+                Some(expected.to_vec()),
+                "plain {name}"
+            );
+        }
+
+        // Shift (2), Alt (3), Ctrl (5), Ctrl+Shift (6)
+        assert_eq!(
+            encode_gpui_key("up", None, false, false, true, false),
+            Some(b"\x1b[1;2A".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("down", None, false, false, true, false),
+            Some(b"\x1b[1;2B".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("right", None, false, false, true, false),
+            Some(b"\x1b[1;2C".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("left", None, false, true, false, false),
+            Some(b"\x1b[1;3D".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("right", None, true, false, false, false),
+            Some(b"\x1b[1;5C".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("left", None, true, false, false, false),
+            Some(b"\x1b[1;5D".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("home", None, true, false, false, false),
+            Some(b"\x1b[1;5H".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("end", None, true, false, true, false),
+            Some(b"\x1b[1;6F".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("pageup", None, false, false, true, false),
+            Some(b"\x1b[5;2~".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("pagedown", None, false, true, false, false),
+            Some(b"\x1b[6;3~".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("insert", None, true, false, false, false),
+            Some(b"\x1b[2;5~".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("delete", None, true, false, false, false),
+            Some(b"\x1b[3;5~".to_vec())
+        );
+    }
+
+    #[test]
+    fn gpui_function_keys_f1_to_f12_plain_and_modified() {
+        let plain: &[(&str, &[u8])] = &[
+            ("f1", b"\x1bOP"),
+            ("f2", b"\x1bOQ"),
+            ("f3", b"\x1bOR"),
+            ("f4", b"\x1bOS"),
+            ("f5", b"\x1b[15~"),
+            ("f6", b"\x1b[17~"),
+            ("f7", b"\x1b[18~"),
+            ("f8", b"\x1b[19~"),
+            ("f9", b"\x1b[20~"),
+            ("f10", b"\x1b[21~"),
+            ("f11", b"\x1b[23~"),
+            ("f12", b"\x1b[24~"),
+        ];
+        for (name, expected) in plain {
+            assert_eq!(
+                encode_gpui_key(name, None, false, false, false, false),
+                Some(expected.to_vec()),
+                "plain {name}"
+            );
+        }
+        assert_eq!(
+            encode_gpui_key("f1", None, false, false, true, false),
+            Some(b"\x1b[11;2~".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("f4", None, false, true, false, false),
+            Some(b"\x1b[14;3~".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("f5", None, true, false, false, false),
+            Some(b"\x1b[15;5~".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("f12", None, true, false, true, false),
+            Some(b"\x1b[24;6~".to_vec())
+        );
+    }
+
+    #[test]
+    fn gpui_ctrl_letters_and_punctuation_chords() {
+        for (idx, ch) in ('a'..='z').enumerate() {
+            let name = ch.to_string();
+            let expected = (idx as u8) + 1;
+            assert_eq!(
+                encode_gpui_key(&name, None, true, false, false, false),
+                Some(vec![expected]),
+                "Ctrl+{name}"
+            );
+        }
+        assert_eq!(
+            encode_gpui_key("@", None, true, false, false, false),
+            Some(vec![0x00])
+        );
+        assert_eq!(
+            encode_gpui_key("[", None, true, false, false, false),
+            Some(vec![0x1b])
+        );
+        assert_eq!(
+            encode_gpui_key("\\", None, true, false, false, false),
+            Some(vec![0x1c])
+        );
+        assert_eq!(
+            encode_gpui_key("]", None, true, false, false, false),
+            Some(vec![0x1d])
+        );
+        assert_eq!(
+            encode_gpui_key("^", None, true, false, false, false),
+            Some(vec![0x1e])
+        );
+        assert_eq!(
+            encode_gpui_key("6", None, true, false, false, false),
+            Some(vec![0x1e])
+        );
+        assert_eq!(
+            encode_gpui_key("_", None, true, false, false, false),
+            Some(vec![0x1f])
+        );
+        assert_eq!(
+            encode_gpui_key("-", None, true, false, false, false),
+            Some(vec![0x1f])
+        );
+        assert_eq!(
+            encode_gpui_key("/", None, true, false, false, false),
+            Some(vec![0x1f])
+        );
+    }
+
+    #[test]
+    fn gpui_alt_chords_and_printable_text() {
+        assert_eq!(
+            encode_gpui_key("b", None, false, true, false, false),
+            Some(b"\x1bb".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("f", Some("f"), false, true, false, false),
+            Some(b"\x1bf".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("d", None, false, true, false, false),
+            Some(b"\x1bd".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("v", None, false, true, false, false),
+            Some(b"\x1bv".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("b", None, false, true, true, false),
+            Some(b"\x1bB".to_vec())
+        );
+
+        // Printable UTF-8 and ASCII with key_char
+        assert_eq!(
+            encode_gpui_key("a", Some("a"), false, false, false, false),
+            Some(b"a".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("a", Some("A"), false, false, true, false),
+            Some(b"A".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("e", Some("é"), false, false, false, false),
+            Some("é".as_bytes().to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("j", Some("日本語"), false, false, false, false),
+            Some("日本語".as_bytes().to_vec())
+        );
+
+        // Printable ASCII fallback when key_char is omitted
+        assert_eq!(
+            encode_gpui_key("x", None, false, false, false, false),
+            Some(b"x".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("x", None, false, false, true, false),
+            Some(b"X".to_vec())
+        );
+        assert_eq!(
+            encode_gpui_key("/", None, false, false, false, false),
+            Some(b"/".to_vec())
+        );
+
+        // Unmapped multi-char non-printable key returns None
+        assert_eq!(
+            encode_gpui_key("menu", None, false, false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn paste_bytes_respects_bracketed_mode_and_sanitizes() {
+        assert_eq!(format_paste_bytes("", false), Vec::<u8>::new());
+        assert_eq!(format_paste_bytes("hello world", false), b"hello world");
+        assert_eq!(
+            format_paste_bytes("line1\nline2", true),
+            b"\x1b[200~line1\nline2\x1b[201~"
+        );
+        assert_eq!(
+            format_paste_bytes("a\x1b[201~b", true),
+            b"\x1b[200~ab\x1b[201~"
+        );
     }
 }
