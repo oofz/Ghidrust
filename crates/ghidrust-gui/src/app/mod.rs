@@ -3,51 +3,53 @@
 //! Extracted per demonolith Wave 0 — new UI panes land in sibling modules,
 //! not here.
 
+mod analysis_job;
+mod center_panes;
+mod dialogs;
+pub(crate) mod ledger;
 mod menus;
+mod program_edit;
+mod project_io;
+pub(crate) use project_io::{load_recent_projects, save_recent_projects};
+mod provider_panes;
+mod session_api;
 mod shell_chrome;
 mod side_trees;
-mod provider_panes;
-mod center_panes;
-mod analysis_job;
-mod project_io;
-mod program_edit;
-mod dialogs;
 mod table_panes;
-mod session_api;
+pub(crate) use table_panes::preview_all;
+mod ws_agent;
+mod ws_catalog;
+mod ws_crypto;
+mod ws_debug;
+mod ws_defend;
+mod ws_dialogs;
+mod ws_project;
+mod ws_reverse;
+mod ws_shell;
+mod ws_specialty;
 use analysis_job::AnalysisJob;
-use project_io::load_recent_projects;
 
 use crate::checksum::ChecksumReport;
 use crate::debugger::DebuggerState;
-use crate::network::NetworkState;
 use crate::decomp_tokens::{DecompLine, TokenKind};
 use crate::decrypt_ui::DecryptPaneState;
 use crate::dock_tabs::DockTab;
-use eframe::egui::{self, Color32};
-use egui_dock::{DockArea, DockState, Style as DockStyle, TabViewer};
 use crate::events::EventBus;
-use ghidrust_core::{
-    analyzer_catalog, set_preferred_bulk_mode, AnalysisRunReport, AnalyzerInfo,
-    AppearanceTheme, BulkScanMode, CommentKind, CryptConstantHit, CryptoCapabilityHit,
-    FoundString, Instruction, ObfuscatedStringHit, Program, Project, RttiReport, ThemeMode,
-    ThemeSemantics,
-};
-use crate::graphs::{
-    expand_tree_node, CallTreeNode, GraphPaneState,
-};
+use crate::graphs::{expand_tree_node, CallTreeNode, GraphPaneState};
 use crate::icons::{m3_icon, m3_linear_progress, M3Icon};
-use crate::listing::{
-    DecodeUiOpts, ListingSearch,
-};
-use crate::menu_actions::{
-    DecompStage, ListingSelection, MemoryHit, TextHit,
-};
+use crate::listing::{DecodeUiOpts, ListingSearch};
+use crate::menu_actions::{DecompStage, ListingSelection, MemoryHit, TextHit};
 use crate::nav::NavHistory;
+use crate::network::NetworkState;
 use crate::panes::{Bookmark, BookmarkKind, PaneKind};
 use crate::register_manager::RegisterManagerState;
-use crate::scripts::{
-    MacropadReplState,
-    ScriptManagerState, TextEditorState,
+use crate::scripts::{MacropadReplState, ScriptManagerState, TextEditorState};
+use eframe::egui::{self, Color32};
+use egui_dock::{DockState, TabViewer};
+use ghidrust_core::{
+    analyzer_catalog, set_preferred_bulk_mode, AnalysisRunReport, AnalyzerInfo, AppearanceTheme,
+    BulkScanMode, CommentKind, CryptConstantHit, CryptoCapabilityHit, FoundString, Instruction,
+    ObfuscatedStringHit, Program, Project, RttiReport, ThemeMode, ThemeSemantics,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -84,7 +86,6 @@ pub(crate) fn load_skill_body() -> (String, Option<PathBuf>) {
     (String::new(), None)
 }
 
-
 /// Native window entry used by the `ghidrust-gui` binary.
 pub fn run() -> eframe::Result<()> {
     let title = format!("Ghidrust {} CodeBrowser", env!("CARGO_PKG_VERSION"));
@@ -101,8 +102,6 @@ pub fn run() -> eframe::Result<()> {
         Box::new(|cc| Ok(Box::new(GhidrustApp::new(cc)))),
     )
 }
-
-
 
 /// Configure dialog left-nav section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -207,10 +206,11 @@ pub(crate) struct GhidrustApp {
     show_program_tree: bool,
     show_symbol_tree: bool,
     show_console: bool,
-    /// Bottom dock (Grok/Console/Raw) height in points. Owned by us so the
+    /// Bottom dock (Grok/Console) height in points. Owned by us so the
     /// top-edge drag grip can resize reliably — egui's built-in
     /// `TopBottomPanel::resizable` snaps back unless content expands, which
-    /// is easy to get wrong across versions.
+    /// is easy to get wrong across versions. The initial value is `scroll_md`
+    /// so the embedded TUI has room under the one-row bar.
     console_height: f32,
     show_analysis_dialog: bool,
     /// Use experimental GPU bulk path for string/byte scan analyzers.
@@ -432,7 +432,11 @@ pub(crate) struct GhidrustApp {
     listing_search: ListingSearch,
     /// Full decode options dialog (arch/mode and engine options).
     show_decode_options_dialog: bool,
-    /// Appearance family (Classic Ghidrust / Future Console / …).
+    /// Active shell mode. The left rail writes this and does not open panes.
+    pub(crate) workspace: ws_shell::Workspace,
+    /// Defend handoff shown on the Reverse inspector. `None` until `open_in_reverse`.
+    pub(crate) linked_alert_id: Option<String>,
+    /// Appearance family. Default is Quiet.
     appearance: AppearanceTheme,
     /// Configure dialog left-nav section.
     configure_section: ConfigureSection,
@@ -586,7 +590,6 @@ impl NewTypeKind {
     }
 }
 
-
 /// Recursively render one Call Tree row.
 ///
 /// The node's `children_loaded` flag is flipped on first expand so callers
@@ -642,6 +645,7 @@ impl GhidrustApp {
         // aren't tofu (▯) under egui's tiny default monospace.
         crate::grok_term::install_terminal_fonts(&cc.egui_ctx);
         let mut app = Self::headless();
+        app.linked_alert_id = None;
         app.recent_projects = load_recent_projects();
         app.show_startup_picker = true;
         app.logo_texture = crate::branding::load_logo_texture(&cc.egui_ctx);
@@ -659,7 +663,7 @@ impl GhidrustApp {
             project_name_input: "MyProject".into(),
             status: "Ready — File → New/Open Project, then File → Import binary".into(),
             console: vec!["Ghidrust CodeBrowser started.".into()],
-            theme: ThemeMode::Dark,
+            theme: ThemeMode::Light,
             project: None,
             active_file_id: None,
             program: None,
@@ -681,7 +685,7 @@ impl GhidrustApp {
             show_program_tree: true,
             show_symbol_tree: true,
             show_console: true,
-            console_height: ghidrust_core::ThemeDensity::FIB_DESKTOP.console_default,
+            console_height: ghidrust_core::ThemeDensity::FIB_DESKTOP.scroll_md,
             show_analysis_dialog: false,
             use_gpu_experimental: false,
             pending_analyze_file_id: None,
@@ -824,7 +828,9 @@ impl GhidrustApp {
             decode_opts: DecodeUiOpts::default(),
             listing_search: ListingSearch::default(),
             show_decode_options_dialog: false,
-            appearance: AppearanceTheme::ClassicGhidrust,
+            workspace: ws_shell::Workspace::Reverse,
+            linked_alert_id: None,
+            appearance: AppearanceTheme::default(),
             configure_section: ConfigureSection::Appearance,
             network: NetworkState::default(),
             pdb_path: None,
@@ -875,7 +881,12 @@ impl eframe::App for GhidrustApp {
         // owning height + a painted drag grip — without them egui pins the
         // panel to `default_height` and the drag handle becomes a 4px sliver
         // that's easy to miss.
-        if self.show_console {
+        if self.show_console
+            && !matches!(
+                self.workspace,
+                ws_shell::Workspace::Defend | ws_shell::Workspace::Agent
+            )
+        {
             // Detect Grok TUI child exit before paint.
             self.grok_pane.poll();
             let screen_h = ctx.screen_rect().height();
@@ -929,7 +940,42 @@ impl eframe::App for GhidrustApp {
                 });
         }
 
-        // Global keyboard shortcuts (after Grok dock so keyboard_captured is current).
+        // Analysis complete banner (top of frame content, before the one central panel).
+        if let Some(banner) = self.analysis_done_banner.clone() {
+            egui::TopBottomPanel::top("analysis_done_banner").show(ctx, |ui| {
+                let t = self.tokens();
+                let primary = Color32::from_rgb(t.primary[0], t.primary[1], t.primary[2]);
+                let ok = Color32::from_rgb(0x4C, 0xAF, 0x50);
+                ui.horizontal(|ui| {
+                    m3_icon(
+                        ui,
+                        M3Icon::CheckCircle,
+                        self.theme_spec().density.icon_md,
+                        ok,
+                    );
+                    ui.label(egui::RichText::new(banner).color(primary).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Dismiss").clicked() {
+                            ws_shell::invoke(self, "chrome.banner.dismiss", ctx);
+                        }
+                        if ui.button("Open Overview").clicked() {
+                            ws_shell::invoke(self, "chrome.banner.overview", ctx);
+                        }
+                    });
+                });
+            });
+        }
+
+        // Exactly one central panel: the active workspace already opens it.
+        match self.workspace {
+            ws_shell::Workspace::Project => self.draw_project_workspace(ctx),
+            ws_shell::Workspace::Reverse => self.draw_reverse_workspace(ctx),
+            ws_shell::Workspace::Defend => self.draw_defend_workspace(ctx),
+            ws_shell::Workspace::Debug => self.draw_debug_workspace(ctx),
+            ws_shell::Workspace::Agent => self.draw_agent_workspace(ctx),
+        }
+
+        // Listing hotkeys run after whichever agent UI ran this frame.
         // bindings: Alt+Left/Right, G, L/Ctrl+L, ;, T, Alt+Enter, Ctrl+Up/Down.
         if !self.grok_pane.keyboard_captured {
             let (
@@ -1021,47 +1067,7 @@ impl eframe::App for GhidrustApp {
             }
         }
 
-
-        self.draw_side_trees(ctx);
-
-
-        // Analysis complete banner (top of frame content)
-        if let Some(banner) = self.analysis_done_banner.clone() {
-            egui::TopBottomPanel::top("analysis_done_banner").show(ctx, |ui| {
-                let t = self.tokens();
-                let primary = Color32::from_rgb(t.primary[0], t.primary[1], t.primary[2]);
-                let ok = Color32::from_rgb(0x4C, 0xAF, 0x50);
-                ui.horizontal(|ui| {
-                    m3_icon(ui, M3Icon::CheckCircle, self.theme_spec().density.icon_md, ok);
-                    ui.label(egui::RichText::new(banner).color(primary).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Dismiss").clicked() {
-                            self.analysis_done_banner = None;
-                        }
-                        if ui.button("Open Overview").clicked() {
-                            self.focus_center_tab(DockTab::Overview);
-                            self.analysis_done_banner = None;
-                        }
-                    });
-                });
-            });
-        }
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // `DockArea` and the tab viewer both need `&mut self` fields — take
-            // the dock tree out so the viewer can borrow the rest of the app.
-            let mut dock = std::mem::replace(&mut self.center_dock, DockState::new(vec![]));
-            DockArea::new(&mut dock)
-                .style(DockStyle::from_egui(ui.style().as_ref()))
-                .show_close_buttons(true)
-                .show_add_buttons(false)
-                .show_inside(ui, &mut CenterTabViewer { app: self });
-            self.center_dock = dock;
-            self.sync_center_from_dock();
-        });
-
-        // draw every open floating provider pane.
-        self.draw_provider_panes(ctx);
+        self.draw_catalog_workspace(ctx);
 
         // edit dialogs (rename / retype / comment / signature / new type).
         self.draw_edit_dialogs(ctx);

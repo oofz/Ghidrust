@@ -1,0 +1,4579 @@
+//! GPUI window for the surfaces the egui shell already runs.
+//!
+//! Light is the default. IPS is not turned on here. Quarantine runs only from a click.
+//! Agent is the real Grok PTY (`GrokTermSession`), not a chat transcript.
+//! `cargo run -p ghidrust-gui` opens this window. The egui binary remains `ghidrust-gui`.
+
+use crate::agent_pane::start_pty_session_with_repaint;
+use crate::app::load_skill_body;
+use crate::debugger::DebuggerState;
+use crate::grok_term::GrokTermSession;
+use crate::network::{self, NetworkState};
+use ghidrust_agent::{ProgramFacts, ProjectFileFact, SectionFact, FunctionFact, ImportFact, SelectionFact};
+use crate::decrypt_ui::DecryptPaneState;
+use crate::menu_actions::ListingSelection;
+use ghidrust_core::{self, AppearanceTheme, Program, Project};
+
+#[path = "gpui_extra.rs"]
+mod extra;
+#[path = "gpui_frame.rs"]
+mod frame;
+use crate::gpui_icons as marks;
+#[path = "gpui_menu.rs"]
+mod menu;
+use crate::gpui_layout::{
+    DESKTOP_BAR_H, DESKTOP_BODY, DESKTOP_DIALOG_RADIUS, DESKTOP_DIALOG_W, DESKTOP_HIT,
+    DESKTOP_INSET, DESKTOP_LABEL, DESKTOP_LIST_ROW_H, DESKTOP_MENU_ROW_H, DESKTOP_RADIUS,
+    DESKTOP_RAIL_W, DESKTOP_SPACE, DESKTOP_TITLE,
+};
+use gpui::{
+    canvas, AnyElement, AnyView, App, Application, Bounds, Context, FocusHandle, FontWeight,
+    KeyDownEvent, MouseButton, MouseUpEvent, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgb, size,
+};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+const RAIL_MAIN: [Workspace; 4] = [
+    Workspace::Reverse,
+    Workspace::Defend,
+    Workspace::Debug,
+    Workspace::Project,
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Workspace {
+    Project,
+    Reverse,
+    Defend,
+    Debug,
+    Agent,
+    Search,
+    Settings,
+    Specialty,
+}
+
+impl Workspace {
+    fn label(self) -> &'static str {
+        match self {
+            Workspace::Project => "Project",
+            Workspace::Reverse => "Reverse",
+            Workspace::Defend => "Defend",
+            Workspace::Debug => "Debug",
+            Workspace::Agent => "Agent",
+            Workspace::Search => "Search",
+            Workspace::Settings => "Settings",
+            Workspace::Specialty => "Specialty",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LastSearch {
+    Memory,
+    Text,
+    Scalars,
+    Insn,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dialog {
+    Goto,
+    Analyze,
+    Launch,
+    Bookmark,
+    Equate,
+    Processor,
+    Decode,
+    Gpu,
+    ApplyType,
+}
+
+#[derive(Clone, Copy)]
+struct Ink {
+    surface: u32,
+    low: u32,
+    container: u32,
+    high: u32,
+    on_surface: u32,
+    variant: u32,
+    bar: u32,
+    selected: u32,
+    on_selected: u32,
+    outline: u32,
+    outline_strong: u32,
+    status: u32,
+    status_ink: u32,
+    primary: u32,
+    on_primary: u32,
+    primary_hover: u32,
+    error: u32,
+    on_error: u32,
+    inverse: u32,
+    inverse_on: u32,
+    /// Listing, decompiler, and terminal surface. Distinct from page and chrome panels.
+    code: u32,
+    /// M3 8% on-surface hover state layer over a surface/panel.
+    hover: u32,
+    /// Semantic success / analyzed accent + soft tonal badge fill.
+    ok: u32,
+    ok_bg: u32,
+    /// Semantic warning / unanalyzed accent + soft tonal badge fill.
+    warn: u32,
+    warn_bg: u32,
+    /// Decompiler syntax highlighting tokens from `ThemeSpec::semantics`.
+    syntax_keyword: u32,
+    syntax_function: u32,
+    syntax_label: u32,
+    syntax_address: u32,
+    syntax_constant: u32,
+    syntax_comment: u32,
+}
+
+struct Shell {
+    focus: FocusHandle,
+    dark: bool,
+    workspace: Workspace,
+    dialog: Option<Dialog>,
+    status: String,
+    project: Option<Project>,
+    program: Option<Program>,
+    binary_path: Option<PathBuf>,
+    listing_va: Option<u64>,
+    decomp: Option<String>,
+    goto_buf: String,
+    analyze_on: Vec<(String, bool)>,
+    analyze_summary: String,
+    network: NetworkState,
+    defend_synced: bool,
+    debugger: DebuggerState,
+    grok: Option<GrokTermSession>,
+    grok_note: String,
+    appearance: AppearanceTheme,
+    capture_line: bool,
+    line: String,
+    hits: Vec<String>,
+    last_search: Option<LastSearch>,
+    search_case: bool,
+    decode: crate::listing::DecodeUiOpts,
+    selection: ListingSelection,
+    undo_stack: Vec<ListingSelection>,
+    redo_stack: Vec<ListingSelection>,
+    palette_open: bool,
+    pdb_path: Option<PathBuf>,
+    recipe: Vec<String>,
+    graph_boxes: Vec<(f32, f32, f32, f32, String)>,
+    graph_edges: Vec<(usize, usize, String)>,
+    analysis: Option<AnalysisProgress>,
+    analysis_done_banner: Option<String>,
+    gear_open: bool,
+    decrypt: DecryptPaneState,
+    workspace_ready: bool,
+    recent: Vec<String>,
+    quit_requested: bool,
+    grok_proceed: bool,
+    nav: crate::nav::NavHistory,
+    selected_type: String,
+    overview_key: Option<(String, u64, usize)>,
+    overview_lines: Vec<String>,
+    bytes_follow: bool,
+    bytes_anchor: Option<u64>,
+    il2cpp_methods: Vec<String>,
+    editor: crate::scripts::TextEditorState,
+    repl: crate::scripts::MacropadReplState,
+    pane_cache_key: Option<(String, u64, usize)>,
+    cached_entropy: Vec<crate::gpui_panes::PaneLine>,
+    cached_relocs: Vec<crate::gpui_panes::PaneLine>,
+    cached_strings: Vec<crate::gpui_panes::PaneLine>,
+    cached_data: Vec<crate::gpui_panes::PaneLine>,
+    /// One Search tool. Empty shows the search list.
+    tool: String,
+    console: Vec<String>,
+    setup_open: bool,
+    pending_dialog: Option<PendingDialog>,
+    /// Left navigator tab in Reverse ("functions", "strings", "imports", "sections").
+    left_tab: String,
+    /// Live filter text for the active Reverse left navigator tab.
+    nav_filter: String,
+    /// True after Auto Analysis completed (or saved analysis loaded) for the open binary.
+    analyzed: bool,
+    /// Preferred decompiler engine (`Stage1`, `Stage0`, `Gpu`).
+    decomp_engine: crate::gpui_panes::DecompEngine,
+    /// Structured decompile metadata for the currently displayed function.
+    decomp_record: Option<crate::gpui_panes::DecompRecord>,
+    /// Per-function decompile cache keyed by function entry VA.
+    decompiled_cache: HashMap<u64, crate::gpui_panes::DecompRecord>,
+    /// Cache key for derived Reverse stats, strings, and imports.
+    reverse_cache_key: Option<(String, u64, usize, usize, usize, usize, bool)>,
+    cached_reverse_stats: Option<crate::gpui_panes::ProgramReverseStats>,
+    cached_nav_strings: Vec<crate::gpui_panes::StringNavRow>,
+    cached_nav_imports: Vec<crate::gpui_panes::ImportNavRow>,
+    /// Grok or Console in the bottom dock.
+    bottom_tab: String,
+    /// Bottom dock grows when the user focuses it. Agent mode forces this.
+    bottom_focus: bool,
+    /// One Settings page: Appearance, Plugins, Layouts, Preferences, Help, About.
+    settings_page: String,
+    /// Open menu title. Empty means the menu bar is closed.
+    menu_open: String,
+    /// Left edge of each menu label, the gear, and the search field. Written in prepaint.
+    anchors: Rc<RefCell<HashMap<String, f32>>>,
+    /// Floating right-click context menu for Defend connections / interface binaries / alerts.
+    conn_ctx_menu: Option<ConnContextMenu>,
+    /// Floating right-click context menu for Reverse Listing rows and Functions list.
+    reverse_ctx_menu: Option<ReverseContextMenu>,
+}
+
+#[derive(Clone)]
+pub(super) struct ReverseContextMenu {
+    pub x: f32,
+    pub y: f32,
+    pub va: u64,
+    pub fn_entry: u64,
+    pub fn_name: String,
+    pub insn_text: Option<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct ConnContextMenu {
+    pub x: f32,
+    pub y: f32,
+    pub conn_index: Option<usize>,
+    pub binary_name: String,
+    pub exe_path: Option<String>,
+    pub pid: u32,
+    pub interface_name: String,
+    pub local: String,
+    pub remote: String,
+    pub proto: String,
+    pub state: String,
+    pub peer_binary: Option<String>,
+    pub peer_pid: Option<u32>,
+    pub peer_path: Option<String>,
+}
+
+struct PendingDialog {
+    id: &'static str,
+    many: bool,
+    rx: std::sync::mpsc::Receiver<Vec<PathBuf>>,
+}
+
+struct AnalysisProgress {
+    file_label: String,
+    names: Vec<String>,
+    index: usize,
+    finished: usize,
+    use_gpu: bool,
+}
+
+impl Shell {
+    fn new(cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |this, cx| {
+            loop {
+                gpui::Timer::after(Duration::from_millis(80)).await;
+                if this
+                    .update(cx, |shell, cx| {
+                        if shell.poll_background() {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            focus: cx.focus_handle(),
+            dark: false,
+            workspace: Workspace::Project,
+            dialog: None,
+            status: "Open a project to start".into(),
+            project: None,
+            program: None,
+            binary_path: None,
+            listing_va: None,
+            decomp: None,
+            goto_buf: String::new(),
+            analyze_on: Vec::new(),
+            analyze_summary: String::new(),
+            network: NetworkState::default(),
+            defend_synced: false,
+            debugger: DebuggerState::default(),
+            grok: None,
+            grok_note: String::new(),
+            appearance: AppearanceTheme::Quiet,
+            capture_line: false,
+            line: String::new(),
+            hits: Vec::new(),
+            last_search: None,
+            search_case: true,
+            decode: crate::listing::DecodeUiOpts::default(),
+            selection: ListingSelection::clear(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            palette_open: false,
+            pdb_path: None,
+            recipe: Vec::new(),
+            graph_boxes: Vec::new(),
+            graph_edges: Vec::new(),
+            analysis: None,
+            analysis_done_banner: None,
+            gear_open: false,
+            decrypt: DecryptPaneState::default(),
+            workspace_ready: false,
+            recent: crate::gpui_actions::load_recent(),
+            quit_requested: false,
+            grok_proceed: false,
+            nav: crate::nav::NavHistory::default(),
+            selected_type: String::new(),
+            overview_key: None,
+            overview_lines: Vec::new(),
+            bytes_follow: true,
+            bytes_anchor: None,
+            il2cpp_methods: Vec::new(),
+            editor: crate::scripts::TextEditorState::default(),
+            repl: crate::scripts::MacropadReplState::default(),
+            pane_cache_key: None,
+            cached_entropy: Vec::new(),
+            cached_relocs: Vec::new(),
+            cached_strings: Vec::new(),
+            cached_data: Vec::new(),
+            tool: String::new(),
+            console: vec!["No program open".into()],
+            setup_open: false,
+            pending_dialog: None,
+            left_tab: "functions".into(),
+            nav_filter: String::new(),
+            analyzed: false,
+            decomp_engine: crate::gpui_panes::DecompEngine::Stage1,
+            decomp_record: None,
+            decompiled_cache: HashMap::new(),
+            reverse_cache_key: None,
+            cached_reverse_stats: None,
+            cached_nav_strings: Vec::new(),
+            cached_nav_imports: Vec::new(),
+            bottom_tab: "grok".into(),
+            bottom_focus: false,
+            settings_page: "Appearance".into(),
+            menu_open: String::new(),
+            anchors: Rc::new(RefCell::new(HashMap::new())),
+            conn_ctx_menu: None,
+            reverse_ctx_menu: None,
+        }
+    }
+
+    /// Native dialogs nest a message loop. Running one on the GPUI thread aborts
+    /// the process, so the picker runs on its own thread and the poll applies it.
+    fn begin_dialog(
+        &mut self,
+        id: &'static str,
+        many: bool,
+        job: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
+    ) {
+        if self.pending_dialog.is_some() {
+            self.note("A file dialog is already open");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+        self.pending_dialog = Some(PendingDialog { id, many, rx });
+    }
+
+    fn poll_dialog(&mut self) -> bool {
+        let Some(pending) = self.pending_dialog.take() else {
+            return false;
+        };
+        match pending.rx.try_recv() {
+            Ok(paths) => {
+                self.apply_dialog(pending.id, pending.many, paths);
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.pending_dialog = Some(pending);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.apply_dialog(pending.id, pending.many, Vec::new());
+                true
+            }
+        }
+    }
+
+    fn apply_dialog(&mut self, id: &'static str, many: bool, paths: Vec<PathBuf>) {
+        if many {
+            let joined = paths
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.act_line(id, joined);
+        } else {
+            self.act_picked(id, paths.into_iter().next());
+        }
+    }
+
+    fn push_console(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if self.console.last().map(String::as_str) == Some(text) {
+            return;
+        }
+        self.console.push(text.to_string());
+        if self.console.len() > 200 {
+            let drop_n = self.console.len() - 200;
+            self.console.drain(0..drop_n);
+        }
+    }
+
+    fn focus_listing(&mut self, va: u64, status: impl Into<String>) {
+        self.nav.push(crate::nav::NavLocation::new(va));
+        self.listing_va = Some(va);
+        self.reverse_ctx_menu = None;
+        self.auto_decompile_shell();
+        self.note(status);
+    }
+
+    fn auto_decompile_shell(&mut self) {
+        let Some(prog) = self.program.as_ref() else {
+            return;
+        };
+        let va = self.listing_va.or(prog.entry).unwrap_or(prog.image_base);
+        let entry = crate::menu_actions::decompile_entry_for_va(prog, va);
+        if let Some(cached) = self.decompiled_cache.get(&entry).cloned() {
+            self.decomp = Some(cached.pseudo_c.clone());
+            self.decomp_record = Some(cached);
+            return;
+        }
+        match crate::gpui_panes::decompile_with_engine(prog, entry, self.decomp_engine) {
+            Ok(rec) => {
+                self.decomp = Some(rec.pseudo_c.clone());
+                self.decompiled_cache.insert(rec.entry_va, rec.clone());
+                self.decomp_record = Some(rec);
+            }
+            Err(e) => {
+                self.decomp = Some(format!("// decompile unavailable at {va:#x}: {e}"));
+                self.decomp_record = None;
+            }
+        }
+    }
+
+    pub(super) fn ensure_reverse_cache(&mut self) {
+        let Some(key) = self.program.as_ref().map(|prog| {
+            let bytes = prog.blocks.iter().map(|b| b.bytes.len()).sum();
+            (
+                prog.name.clone(),
+                prog.image_base,
+                bytes,
+                prog.analysis.functions.len(),
+                prog.analysis.references.len(),
+                prog.analysis.symbols.len(),
+                self.analyzed,
+            )
+        }) else {
+            self.reverse_cache_key = None;
+            self.cached_reverse_stats = None;
+            self.cached_nav_strings.clear();
+            self.cached_nav_imports.clear();
+            return;
+        };
+        if self.reverse_cache_key.as_ref() == Some(&key) {
+            return;
+        }
+        let prog = self.program.as_ref().unwrap();
+        self.cached_reverse_stats = Some(crate::gpui_panes::program_reverse_stats(prog));
+        self.cached_nav_strings = crate::gpui_panes::string_nav_rows(prog, "");
+        self.cached_nav_imports = crate::gpui_panes::import_nav_rows(prog, "");
+        self.reverse_cache_key = Some(key);
+    }
+
+    fn ink(&self) -> Ink {
+        let mode = if self.dark {
+            ghidrust_core::ThemeMode::Dark
+        } else {
+            ghidrust_core::ThemeMode::Light
+        };
+        let spec = ghidrust_core::theme_spec(self.appearance, mode);
+        let tokens = spec.colors;
+        let sem = spec.semantics;
+        let variant = pack_rgb(tokens.on_surface_variant);
+        let primary_container = pack_rgb(tokens.primary_container);
+        let on_primary_container = pack_rgb(tokens.on_primary_container);
+        let error = pack_rgb(tokens.error);
+        let code = if self.dark {
+            pack_rgb(tokens.surface_container_lowest)
+        } else {
+            pack_rgb(tokens.surface_container_high)
+        };
+        let badge_mix = if self.dark { 0.24 } else { 0.14 };
+        Ink {
+            surface: pack_rgb(tokens.surface),
+            low: pack_rgb(tokens.surface_container_low),
+            container: pack_rgb(tokens.surface_container),
+            high: pack_rgb(tokens.surface_container_high),
+            on_surface: pack_rgb(tokens.on_surface),
+            variant,
+            bar: pack_rgb(tokens.surface),
+            selected: primary_container,
+            on_selected: on_primary_container,
+            outline: pack_rgb(tokens.outline_variant),
+            outline_strong: pack_rgb(tokens.outline),
+            status: pack_rgb(tokens.surface_container_high),
+            status_ink: variant,
+            primary: pack_rgb(tokens.primary),
+            on_primary: pack_rgb(tokens.on_primary),
+            primary_hover: pack_rgb(mix_rgb(tokens.primary, tokens.on_primary, 0.10)),
+            error,
+            on_error: pack_rgb(tokens.on_error),
+            inverse: pack_rgb(tokens.inverse_surface),
+            inverse_on: pack_rgb(tokens.inverse_on_surface),
+            code,
+            hover: pack_rgb(mix_rgb(tokens.surface_container, tokens.on_surface, 0.08)),
+            ok: pack_rgb(sem.ok),
+            ok_bg: pack_rgb(mix_rgb(tokens.surface_container, sem.ok, badge_mix)),
+            warn: pack_rgb(sem.warn),
+            warn_bg: pack_rgb(mix_rgb(tokens.surface_container, sem.warn, badge_mix + 0.02)),
+            syntax_keyword: pack_rgb(sem.syntax_keyword),
+            syntax_function: pack_rgb(sem.syntax_function),
+            syntax_label: pack_rgb(sem.syntax_label),
+            syntax_address: pack_rgb(sem.syntax_address),
+            syntax_constant: pack_rgb(sem.syntax_constant),
+            syntax_comment: pack_rgb(sem.syntax_comment),
+        }
+    }
+
+    fn poll_background(&mut self) -> bool {
+        let was_busy = self.network.is_network_busy();
+        let still = self.network.poll_network_job();
+        if let Some(session) = &mut self.grok {
+            if session.poll_exited() {
+                self.grok = None;
+                self.grok_note = "Grok exited. Start Grok opens a new session.".into();
+                self.status = self.grok_note.clone();
+                return true;
+            }
+        }
+        let analysis = self.step_analysis();
+        let dialog = self.poll_dialog();
+        was_busy || still || self.grok.is_some() || analysis || dialog
+    }
+
+    fn note(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.push_console(&text);
+        self.status = text;
+    }
+
+    fn act(&mut self, id: &str) {
+        self.act_picked(id, None);
+    }
+
+    fn act_line(&mut self, id: &str, line: String) {
+        self.menu_open.clear();
+        let mut st = self.take_click();
+        st.line = line;
+        st.arm_os = true;
+        crate::gpui_click::perform(id, &mut st);
+        self.put_click(st);
+    }
+
+    fn act_picked(&mut self, id: &str, picked: Option<PathBuf>) {
+        self.menu_open.clear();
+        let mut st = self.take_click();
+        if picked.is_some() {
+            st.picked = picked;
+        }
+        st.arm_os = true;
+        crate::gpui_click::perform(id, &mut st);
+        self.put_click(st);
+    }
+
+    fn take_click(&mut self) -> crate::gpui_click::ClickState {
+        let job = self.analysis.take();
+        crate::gpui_click::ClickState {
+            status: std::mem::take(&mut self.status),
+            workspace: self.workspace.label().into(),
+            dialog: self.dialog.map(dialog_name).map(str::to_string),
+            line: std::mem::take(&mut self.line),
+            hits: std::mem::take(&mut self.hits),
+            listing_va: self.listing_va,
+            program: self.program.take(),
+            project: self.project.take(),
+            network: std::mem::replace(&mut self.network, NetworkState::default()),
+            debugger: std::mem::replace(&mut self.debugger, DebuggerState::default()),
+            grok_alive: self.grok.is_some(),
+            grok_note: std::mem::take(&mut self.grok_note),
+            grok_proceed: false,
+            dark: self.dark,
+            appearance: self.appearance.id().into(),
+            last_search: self.last_search.map(last_search_name).map(str::to_string),
+            search_case: self.search_case,
+            goto_buf: std::mem::take(&mut self.goto_buf),
+            analyze_on: std::mem::take(&mut self.analyze_on),
+            recipe: std::mem::take(&mut self.recipe),
+            decrypt: std::mem::take(&mut self.decrypt),
+            picked: None,
+            binary_path: self.binary_path.take(),
+            workspace_ready: self.workspace_ready,
+            recent: std::mem::take(&mut self.recent),
+            selection: self.selection,
+            undo_stack: std::mem::take(&mut self.undo_stack),
+            redo_stack: std::mem::take(&mut self.redo_stack),
+            decode: self.decode.clone(),
+            graph_boxes: std::mem::take(&mut self.graph_boxes),
+            graph_edges: std::mem::take(&mut self.graph_edges),
+            decomp: self.decomp.take(),
+            pdb_path: self.pdb_path.take(),
+            analysis_active: job.is_some(),
+            analysis_names: job.as_ref().map(|j| j.names.clone()).unwrap_or_default(),
+            analysis_index: job.as_ref().map(|j| j.index).unwrap_or(0),
+            analysis_finished: job.as_ref().map(|j| j.finished).unwrap_or(0),
+            analysis_file: job.as_ref().map(|j| j.file_label.clone()).unwrap_or_default(),
+            analysis_gpu: job.as_ref().map(|j| j.use_gpu).unwrap_or(false),
+            banner: self.analysis_done_banner.take(),
+            defend_synced: self.defend_synced,
+            palette_open: self.palette_open,
+            gear_open: self.gear_open,
+            capture_line: self.capture_line,
+            quit: false,
+            index: 0,
+            arm_os: false,
+            nav: self.nav.clone(),
+            selected_type: std::mem::take(&mut self.selected_type),
+            bytes_follow: self.bytes_follow,
+            bytes_anchor: self.bytes_anchor,
+            il2cpp_methods: std::mem::take(&mut self.il2cpp_methods),
+            editor: std::mem::take(&mut self.editor),
+            repl: std::mem::take(&mut self.repl),
+            tool: std::mem::take(&mut self.tool),
+            bottom_tab: self.bottom_tab.clone(),
+            console_clear: false,
+            analyzed: self.analyzed,
+            decomp_engine: self.decomp_engine,
+            decomp_record: self.decomp_record.take(),
+            decompiled_cache: std::mem::take(&mut self.decompiled_cache),
+            left_tab: self.left_tab.clone(),
+            nav_filter: std::mem::take(&mut self.nav_filter),
+        }
+    }
+
+    fn put_click(&mut self, st: crate::gpui_click::ClickState) {
+        let status_now = st.status.clone();
+        self.status = st.status;
+        self.workspace = workspace_from(&st.workspace);
+        self.dialog = st.dialog.as_deref().and_then(dialog_from);
+        self.line = st.line;
+        self.hits = st.hits;
+        self.listing_va = st.listing_va;
+        self.program = st.program;
+        self.project = st.project;
+        self.network = st.network;
+        self.debugger = st.debugger;
+        if !st.grok_alive {
+            self.grok = None;
+        }
+        self.grok_note = st.grok_note;
+        self.grok_proceed = st.grok_proceed;
+        self.dark = st.dark;
+        self.appearance = AppearanceTheme::from_id(&st.appearance);
+        self.last_search = st.last_search.as_deref().and_then(last_search_from);
+        self.search_case = st.search_case;
+        self.goto_buf = st.goto_buf;
+        self.analyze_on = st.analyze_on;
+        self.recipe = st.recipe;
+        self.decrypt = st.decrypt;
+        self.binary_path = st.binary_path;
+        self.workspace_ready = st.workspace_ready;
+        self.recent = st.recent;
+        self.selection = st.selection;
+        self.undo_stack = st.undo_stack;
+        self.redo_stack = st.redo_stack;
+        self.decode = st.decode;
+        self.graph_boxes = st.graph_boxes;
+        self.graph_edges = st.graph_edges;
+        self.decomp = st.decomp;
+        self.pdb_path = st.pdb_path;
+        self.analysis = if st.analysis_active {
+            Some(AnalysisProgress {
+                file_label: st.analysis_file,
+                names: st.analysis_names,
+                index: st.analysis_index,
+                finished: st.analysis_finished,
+                use_gpu: st.analysis_gpu,
+            })
+        } else {
+            None
+        };
+        self.analysis_done_banner = st.banner;
+        self.defend_synced = st.defend_synced;
+        self.palette_open = st.palette_open;
+        self.gear_open = st.gear_open;
+        self.capture_line = st.capture_line;
+        self.quit_requested = st.quit;
+        self.nav = st.nav;
+        self.selected_type = st.selected_type;
+        self.bytes_follow = st.bytes_follow;
+        self.bytes_anchor = st.bytes_anchor;
+        self.il2cpp_methods = st.il2cpp_methods;
+        self.editor = st.editor;
+        self.repl = st.repl;
+        self.tool = st.tool;
+        self.analyzed = st.analyzed;
+        self.decomp_engine = st.decomp_engine;
+        self.decomp_record = st.decomp_record;
+        self.decompiled_cache = st.decompiled_cache;
+        if !st.left_tab.is_empty() {
+            self.left_tab = st.left_tab;
+        }
+        self.nav_filter = st.nav_filter;
+        if !st.bottom_tab.is_empty() {
+            self.bottom_tab = st.bottom_tab;
+        }
+        if st.console_clear {
+            self.console.clear();
+        }
+        if self.tool == "program" {
+            self.left_tab = "sections".into();
+        } else if self.tool == "symbol" {
+            self.left_tab = "functions".into();
+        }
+        if matches!(
+            status_now.as_str(),
+            "Appearance" | "Plugins" | "Layouts" | "Preferences" | "Help"
+        ) {
+            self.settings_page = status_now.clone();
+        }
+        if status_now == "Show log" {
+            self.settings_page = "Help".into();
+            let mut log_lines: Vec<String> = self.console.iter().rev().take(24).cloned().collect();
+            log_lines.reverse();
+            if !log_lines.is_empty() {
+                self.hits = log_lines;
+            }
+        }
+        if st.workspace == "Settings" && status_now.starts_with("Ghidrust ") {
+            self.settings_page = "About".into();
+        }
+        let autodecomp = self.program.is_some()
+            && self.workspace == Workspace::Reverse
+            && self.decomp.is_none()
+            && !crate::gpui_layout::is_inspector(&self.tool);
+        if autodecomp {
+            self.auto_decompile_shell();
+        }
+        let status = self.status.clone();
+        self.push_console(&status);
+    }
+
+    fn open_project(&mut self) {
+        self.begin_dialog("file.open_project", false, || {
+            rfd::FileDialog::new().pick_folder().into_iter().collect()
+        });
+    }
+
+    fn open_project_at(&mut self, dir: std::path::PathBuf) {
+        self.act_picked("start.recent", Some(dir));
+    }
+
+    fn new_project(&mut self) {
+        self.begin_dialog("file.new_project", false, || {
+            rfd::FileDialog::new().pick_folder().into_iter().collect()
+        });
+    }
+
+    fn import_more(&mut self, many: bool) {
+        let id = if many {
+            "file.batch_import"
+        } else {
+            "file.add_to_program"
+        };
+        self.begin_dialog(id, true, move || {
+            if many {
+                rfd::FileDialog::new().pick_files().unwrap_or_default()
+            } else {
+                rfd::FileDialog::new().pick_file().into_iter().collect()
+            }
+        });
+    }
+
+    fn import_file(&mut self) {
+        if self.project.is_none() {
+            self.act("file.import");
+            return;
+        }
+        self.begin_dialog("file.import", false, || {
+            rfd::FileDialog::new().pick_file().into_iter().collect()
+        });
+    }
+
+    fn load_tree_file(&mut self, id: String) {
+        self.act_line("project.file", id);
+    }
+
+    fn open_binary(&mut self) {
+        self.begin_dialog("file.load", false, || {
+            rfd::FileDialog::new().pick_file().into_iter().collect()
+        });
+    }
+
+    fn ensure_defend(&mut self) {
+        if self.defend_synced {
+            return;
+        }
+        self.defend_synced = true;
+        self.network.sync_ips_from_os();
+        self.network.refresh_vault();
+        if self.network.iface_infos.is_empty() {
+            self.network.refresh_ifaces();
+        }
+        if self.network.connections.is_empty() && !self.network.is_network_busy() {
+            self.network.refresh_connections();
+        }
+        self.network.status = network::ips_toggle_reason(self.network.ips_elevated).into();
+    }
+
+    fn set_ips(&mut self, on: bool) {
+        self.act(if on { "ips-on" } else { "ips-off" });
+    }
+
+    fn quarantine(&mut self, id: String) {
+        self.act_line("quarantine", id);
+    }
+
+    fn decompile_connection_target(&mut self, path: &str, label: &str) {
+        self.conn_ctx_menu = None;
+        self.act_line("net.decompile_target", format!("{path}\n{label}"));
+    }
+
+    fn inspect_connection_target(&mut self, path: &str, label: &str) {
+        self.conn_ctx_menu = None;
+        self.act_line("net.inspect_target", format!("{path}\n{label}"));
+    }
+
+    fn run_analyze(&mut self) {
+        self.act("analyze-run");
+    }
+
+    fn step_analysis(&mut self) -> bool {
+        let Some(job) = self.analysis.as_ref() else {
+            return false;
+        };
+        if job.index >= job.names.len() {
+            let label = job.file_label.clone();
+            let n = job.finished;
+            let gpu = job.use_gpu;
+            self.analysis = None;
+            self.analyzed = true;
+            self.decompiled_cache.clear();
+            self.decomp = None;
+            self.decomp_record = None;
+            self.reverse_cache_key = None;
+            if let Some(entry) = self.program.as_ref().and_then(|p| p.entry) {
+                if self.listing_va.is_none() {
+                    self.listing_va = Some(entry);
+                }
+            }
+            self.auto_decompile_shell();
+            self.ensure_reverse_cache();
+            let counts = self
+                .cached_reverse_stats
+                .as_ref()
+                .map(|s| s.counts_summary())
+                .unwrap_or_else(|| "0 functions · 0 strings · 0 imports · 0 xrefs".into());
+            let banner = format!(
+                "Analyzed {label} ({n} analyzer(s)) — {counts}{}",
+                if gpu { " · GPU experimental" } else { "" }
+            );
+            self.analysis_done_banner = Some(banner.clone());
+            self.note(banner);
+            self.workspace = Workspace::Reverse;
+            return true;
+        }
+        let name = job.names[job.index].clone();
+        let label = job.file_label.clone();
+        let step = job.index + 1;
+        let total = job.names.len();
+        let result = self
+            .program
+            .as_mut()
+            .map(|prog| ghidrust_core::run_analyzers(prog, &[name.as_str()]));
+        match result {
+            Some(Ok(report)) => {
+                if let Some(job) = self.analysis.as_mut() {
+                    job.index += 1;
+                    job.finished += report.results.len();
+                }
+                let frac = step as f32 / total.max(1) as f32;
+                self.note(format!(
+                    "{label} — {step}/{total} · {name} · {:.0}%",
+                    frac * 100.0
+                ));
+            }
+            Some(Err(e)) => {
+                self.analysis = None;
+                self.note(format!("error: {e}"));
+            }
+            None => {
+                self.analysis = None;
+                self.note("No program open");
+            }
+        }
+        true
+    }
+
+    fn analysis_fraction(&self) -> Option<(String, f32)> {
+        let job = self.analysis.as_ref()?;
+        let n = job.names.len().max(1);
+        let step = (job.index + 1).min(n);
+        let frac = if job.names.is_empty() {
+            1.0
+        } else {
+            job.index as f32 / job.names.len() as f32
+        };
+        let cur = job
+            .names
+            .get(job.index)
+            .map(|s| s.as_str())
+            .unwrap_or("finishing…");
+        Some((
+            format!(
+                "{} — {step}/{n} · {cur}{}",
+                job.file_label,
+                if job.use_gpu {
+                    " · GPU experimental"
+                } else {
+                    ""
+                }
+            ),
+            frac,
+        ))
+    }
+
+    fn go_to_buf(&mut self) {
+        self.act("hex-go");
+    }
+
+    fn program_facts(&self) -> ProgramFacts {
+        let project_files = self
+            .project
+            .as_ref()
+            .map(|project| {
+                project
+                    .list_files()
+                    .iter()
+                    .map(|file| ProjectFileFact {
+                        id: file.id.clone(),
+                        display_name: file.display_name.clone(),
+                        has_saved_analysis: project.has_saved_analysis(&file.id),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (program, format, image_base, entry_va, sections, functions, top_functions, imports) =
+            if let Some(prog) = &self.program {
+                (
+                    Some(prog.name.clone()),
+                    Some(prog.format.clone()),
+                    Some(format!("{:#x}", prog.image_base)),
+                    prog.entry.map(|va| format!("{va:#x}")),
+                    prog.sections
+                        .iter()
+                        .map(|section| SectionFact {
+                            name: section.name.clone(),
+                            va: format!("{:#x}", section.va),
+                            size: section.virtual_size,
+                        })
+                        .collect(),
+                    Some(prog.analysis.functions.len()),
+                    prog.analysis
+                        .functions
+                        .iter()
+                        .take(24)
+                        .map(|func| FunctionFact {
+                            va: format!("{:#x}", func.entry),
+                            name: func.name.clone(),
+                        })
+                        .collect(),
+                    prog.imports
+                        .iter()
+                        .filter_map(|imp| {
+                            imp.name.as_ref().map(|name| ImportFact {
+                                dll: imp.dll.clone(),
+                                name: name.clone(),
+                            })
+                        })
+                        .take(24)
+                        .collect(),
+                )
+            } else {
+                (
+                    None,
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                )
+            };
+        ProgramFacts {
+            project_name: self.project.as_ref().map(|p| p.meta.name.clone()),
+            project_root: self.project.as_ref().map(|p| p.root.display().to_string()),
+            project_files,
+            active_file_id: self.project.as_ref().and_then(|p| p.meta.active_id.clone()),
+            program,
+            format,
+            arch: None,
+            image_base,
+            entry_va,
+            sections,
+            analyzers_run: Vec::new(),
+            functions,
+            strings: None,
+            top_functions,
+            imports_sample: imports,
+            current_selection: self.listing_va.map(|va| SelectionFact {
+                va: format!("{va:#x}"),
+                name: self
+                    .program
+                    .as_ref()
+                    .and_then(|prog| prog.function_at(va).map(|f| f.name.clone())),
+            }),
+        }
+    }
+
+    fn start_grok(&mut self, window: &mut Window) {
+        self.act("grok-start");
+        if !self.grok_proceed {
+            return;
+        }
+        self.grok_proceed = false;
+        self.grok_note.clear();
+        let bin_ok = ghidrust_agent::grok_binary_path().is_some();
+        let cli_ok = ghidrust_agent::resolve_ghidrust_cli_bin()
+            .as_ref()
+            .map(|p| p.is_file())
+            .unwrap_or(false);
+        if let Some(msg) = crate::gpui_actions::grok_blockers(bin_ok, cli_ok) {
+            self.grok_note = msg.clone();
+            self.note(msg);
+            return;
+        }
+        let bin = match ghidrust_agent::grok_binary_path() {
+            Some(path) => path,
+            None => {
+                self.grok_note = "Grok not found. Open Setup in the egui GUI or install grok.exe."
+                    .into();
+                self.note(self.grok_note.clone());
+                return;
+            }
+        };
+        let project_root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let Some(ghidrust_bin) = ghidrust_agent::resolve_ghidrust_cli_bin() else {
+            self.grok_note = "ghidrust CLI not found next to the GUI or on PATH".into();
+            self.note(self.grok_note.clone());
+            return;
+        };
+        if !ghidrust_bin.is_file() {
+            self.grok_note = format!("ghidrust CLI missing at {}", ghidrust_bin.display());
+            self.note(self.grok_note.clone());
+            return;
+        }
+        let (_body, skill_source) = load_skill_body();
+        let facts = self.program_facts();
+        self.grok = None;
+        match start_pty_session_with_repaint(
+            &bin,
+            &project_root,
+            &ghidrust_bin,
+            skill_source.as_deref(),
+            &facts,
+            100,
+            32,
+            || {},
+        ) {
+            Ok(session) => {
+                self.note(format!(
+                    "Grok TUI started · {} · {}",
+                    project_root.display(),
+                    bin.display()
+                ));
+                self.grok = Some(session);
+                self.focus.focus(window);
+            }
+            Err(e) => {
+                self.grok_note = e.clone();
+                self.note(e);
+            }
+        }
+    }
+
+    fn stop_grok(&mut self) {
+        self.act("grok-stop");
+    }
+
+    fn chrome_bar(&mut self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let menus = self.menu_titles(ink, cx);
+        let alerts_n = self.network.alerts.len();
+        let badge = if alerts_n == 0 {
+            None
+        } else if alerts_n > 9 {
+            Some("9+".to_string())
+        } else {
+            Some(alerts_n.to_string())
+        };
+        div()
+            .id("chrome-bar")
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(DESKTOP_BAR_H))
+            .px(px(DESKTOP_SPACE))
+            .gap(px(DESKTOP_SPACE))
+            .bg(rgb(ink.surface))
+            .border_b_1()
+            .border_color(rgb(ink.outline))
+            .child(
+                div()
+                    .id("title")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(DESKTOP_HIT))
+                    .px(px(6.))
+                    .rounded(px(DESKTOP_RADIUS))
+                    .text_size(px(DESKTOP_BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(ink.on_surface))
+                    .cursor(gpui::CursorStyle::PointingHand)
+                    .hover(|style| style.bg(rgb(ink.hover)))
+                    .child(marks::glyph_sized(marks::Glyph::Hex, 18., ink.primary))
+                    .child("Ghidrust")
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            this.menu_open.clear();
+                            this.palette_open = false;
+                            this.gear_open = false;
+                            this.conn_ctx_menu = None;
+                            this.reverse_ctx_menu = None;
+                            this.dialog = None;
+                            this.tool.clear();
+                            this.workspace = if this.program.is_some() {
+                                Workspace::Reverse
+                            } else {
+                                Workspace::Project
+                            };
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("menu-scroll")
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .gap(px(2.))
+                    .overflow_x_scroll()
+                    .children(menus),
+            )
+            .child(self.search_field(ink, cx))
+            .child(icon_button(
+                "alerts",
+                marks::Glyph::Bell,
+                "Alerts",
+                badge,
+                ink,
+                self.workspace == Workspace::Defend && self.network.active_tab == crate::network::NetworkPane::Alerts,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.menu_open.clear();
+                    this.gear_open = false;
+                    this.act("net.show_alerts");
+                    cx.notify();
+                }),
+            ))
+            .child(self.gear_slot(ink, cx))
+            .into_any_element()
+    }
+
+    fn gear_slot(&mut self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.gear_open;
+        let button = icon_button(
+            "gear",
+            marks::Glyph::Gear,
+            "Settings",
+            None,
+            ink,
+            open || self.workspace == Workspace::Settings,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.menu_open.clear();
+                this.act("chrome.gear");
+                cx.notify();
+            }),
+        );
+        div()
+            .id("gear-slot")
+            .relative()
+            .child(button)
+            .child(anchor_probe("gear", &self.anchors))
+            .into_any_element()
+    }
+
+    /// Popup whose top is the bar bottom and whose left is the measured control.
+    fn float_at(&self, key: &str, child: AnyElement) -> Option<AnyElement> {
+        let left = self.anchors.borrow().get(key).copied()?;
+        let (x, y) = crate::gpui_layout::menu_popup_origin(left, DESKTOP_BAR_H);
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .occlude()
+                .child(child)
+                .into_any_element(),
+        )
+    }
+
+    fn gear_float(&mut self, ink: Ink, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.gear_open {
+            return None;
+        }
+        let panel = self.gear_popup(ink, cx).into_iter().next()?;
+        Some(
+            div()
+                .absolute()
+                .right(px(DESKTOP_SPACE))
+                .top(px(DESKTOP_BAR_H))
+                .occlude()
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
+    fn search_field(&mut self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let empty = self.line.is_empty();
+        let shown = if empty {
+            "Search".to_string()
+        } else {
+            self.line.clone()
+        };
+        let color = if empty { ink.variant } else { ink.on_surface };
+        let focused = self.palette_open || self.capture_line;
+        let border_col = if focused { ink.primary } else { ink.outline };
+        let mut field = div()
+            .id("search-field")
+            .flex()
+            .flex_none()
+            .items_center()
+            .w(px(228.))
+            .h(px(30.))
+            .px(px(10.))
+            .gap(px(6.))
+            .rounded_full()
+            .bg(rgb(ink.high))
+            .border_1()
+            .border_color(rgb(border_col))
+            .cursor(gpui::CursorStyle::IBeam)
+            .child(marks::glyph_sized(marks::Glyph::Search, 16., ink.variant))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(13.))
+                    .text_color(rgb(color))
+                    .child(shown),
+            );
+        if empty {
+            field = field.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(rgb(ink.variant))
+                    .child("Ctrl+K"),
+            );
+        }
+        field
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    this.menu_open.clear();
+                    this.gear_open = false;
+                    this.act("chrome.palette");
+                    this.focus.focus(window);
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn rail(&mut self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.workspace;
+        let mut items = Vec::new();
+        for workspace in RAIL_MAIN {
+            items.push(self.rail_button(workspace, current, ink, cx));
+        }
+        items.push(div().flex_1().into_any_element());
+        items.push(self.rail_button(Workspace::Agent, current, ink, cx));
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .w(px(DESKTOP_RAIL_W))
+            .h_full()
+            .bg(rgb(ink.surface))
+            .border_r_1()
+            .border_color(rgb(ink.outline))
+            .py(px(12.))
+            .gap(px(6.))
+            .children(items)
+            .into_any_element()
+    }
+
+    fn rail_button(
+        &mut self,
+        workspace: Workspace,
+        current: Workspace,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = workspace.label();
+        let on = current == workspace && self.dialog.is_none();
+        let glyph = match workspace {
+            Workspace::Project => marks::Glyph::Folder,
+            Workspace::Reverse => marks::Glyph::Chip,
+            Workspace::Defend => marks::Glyph::Shield,
+            Workspace::Debug => marks::Glyph::Play,
+            Workspace::Agent => marks::Glyph::Spark,
+            _ => marks::Glyph::Folder,
+        };
+        let icon_ink = if on { ink.on_selected } else { ink.variant };
+        let label_ink = if on { ink.on_surface } else { ink.variant };
+        let alert_count = if workspace == Workspace::Defend {
+            self.network.alerts.len()
+        } else {
+            0
+        };
+        let mut pill = div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(56.))
+            .h(px(DESKTOP_HIT))
+            .rounded_full()
+            .child(marks::glyph(glyph, icon_ink));
+        if on {
+            pill = pill.bg(rgb(ink.selected));
+        } else {
+            pill = pill.hover(|style| style.bg(rgb(ink.hover)));
+        }
+        if alert_count > 0 {
+            let badge_txt = if alert_count > 9 {
+                "9+".to_string()
+            } else {
+                alert_count.to_string()
+            };
+            pill = pill.child(
+                div()
+                    .absolute()
+                    .top(px(2.))
+                    .right(px(8.))
+                    .h(px(14.))
+                    .min_w(px(14.))
+                    .px(px(3.))
+                    .rounded_full()
+                    .bg(rgb(ink.error))
+                    .text_color(rgb(ink.on_error))
+                    .text_size(px(9.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(badge_txt),
+            );
+        }
+        div()
+            .id(SharedString::from(format!("rail-{label}")))
+            .flex()
+            .flex_col()
+            .items_center()
+            .w(px(DESKTOP_RAIL_W))
+            .py(px(2.))
+            .gap(px(4.))
+            .cursor(gpui::CursorStyle::PointingHand)
+            .child(pill)
+            .child(
+                div()
+                    .text_size(px(DESKTOP_LABEL))
+                    .font_weight(if on { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                    .text_color(rgb(label_ink))
+                    .child(label),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    let id = match workspace {
+                        Workspace::Project => "rail-Project",
+                        Workspace::Reverse => "rail-Reverse",
+                        Workspace::Defend => "rail-Defend",
+                        Workspace::Debug => "rail-Debug",
+                        Workspace::Agent => "rail-Agent",
+                        _ => "rail-Project",
+                    };
+                    this.act(id);
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn center(&mut self, ink: Ink, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(dialog) = self.dialog {
+            return self.dialog_view(dialog, ink, cx);
+        }
+        let kind = crate::gpui_layout::body(
+            self.workspace_ready,
+            self.program.is_some(),
+            self.workspace.label(),
+            self.palette_open,
+            &self.tool,
+        );
+        self.paint_body(kind, ink, window, cx)
+    }
+
+    fn connection_rows(&mut self, rows: &mut Vec<AnyElement>, ink: Ink, cx: &mut Context<Self>) {
+        if self.network.iface_infos.is_empty() {
+            self.network.refresh_ifaces();
+        }
+        let enriched_all = self.network.enriched_connections();
+        let usages = crate::network::correlate_interfaces(&self.network.iface_infos, &enriched_all);
+        let filtered = crate::network::filter_enriched_connections(
+            &enriched_all,
+            &self.network.conn_filter_query,
+            &self.network.conn_filter_iface,
+            self.network.conn_listening_only,
+        );
+        let total_n = enriched_all.len();
+        let shown_n = filtered.len();
+        let active_query = self.network.conn_filter_query.clone();
+        let active_iface = self.network.conn_filter_iface.clone();
+        let listen_only = self.network.conn_listening_only;
+        let has_filters = !active_query.is_empty() || !active_iface.is_empty() || listen_only;
+        let filter_focused = self.capture_line
+            && self.workspace == Workspace::Defend
+            && self.network.active_tab == crate::network::NetworkPane::Connections;
+
+        // 1. Filter & Refresh bar
+        let mut filter_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(8.))
+            .bg(rgb(ink.low))
+            .border_b_1()
+            .border_color(rgb(ink.outline))
+            .child(
+                div()
+                    .id("conn-filter-box")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .w(px(300.))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(DESKTOP_RADIUS))
+                    .bg(rgb(ink.surface))
+                    .border_1()
+                    .border_color(rgb(if filter_focused { ink.primary } else { ink.outline_strong }))
+                    .cursor(gpui::CursorStyle::IBeam)
+                    .child(marks::glyph_sized(marks::Glyph::Search, 14., ink.variant))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(px(crate::gpui_layout::DESKTOP_MENU))
+                            .text_color(rgb(if active_query.is_empty() {
+                                ink.variant
+                            } else {
+                                ink.on_surface
+                            }))
+                            .child(if active_query.is_empty() {
+                                if filter_focused {
+                                    "Type to filter binary, PID, IP, interface…|".to_string()
+                                } else {
+                                    "Filter binary, path, PID, IP, interface…".to_string()
+                                }
+                            } else if filter_focused {
+                                format!("{active_query}|")
+                            } else {
+                                active_query.clone()
+                            }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                            this.capture_line = true;
+                            this.line = this.network.conn_filter_query.clone();
+                            this.focus.focus(window);
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(frame::compact_action(
+                "conn-listen",
+                "Listening only",
+                ink,
+                listen_only,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.network.conn_listening_only = !this.network.conn_listening_only;
+                    cx.notify();
+                }),
+            ))
+            .child(frame::compact_action(
+                "refresh-conns",
+                "Refresh",
+                ink,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.network.refresh_ifaces();
+                    this.network.refresh_connections();
+                    cx.notify();
+                }),
+            ));
+        if has_filters {
+            filter_bar = filter_bar.child(frame::compact_action(
+                "conn-clear-filters",
+                "Clear filters",
+                ink,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.line.clear();
+                    this.act("conn-clear-filters");
+                    cx.notify();
+                }),
+            ));
+        }
+        filter_bar = filter_bar.child(
+            div()
+                .ml_auto()
+                .text_size(px(DESKTOP_LABEL))
+                .text_color(rgb(ink.variant))
+                .child(format!(
+                    "{shown_n} of {total_n} connections · Right-click any row to decompile or trace"
+                )),
+        );
+        rows.push(filter_bar.into_any_element());
+
+        // 2. Interfaces Strip (friendly adapter names + active named binaries)
+        let mut iface_chips: Vec<AnyElement> = Vec::new();
+        iface_chips.push(frame::compact_action(
+            "iface-chip-all",
+            format!("All ({total_n})"),
+            ink,
+            active_iface.is_empty(),
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.network.conn_filter_iface.clear();
+                cx.notify();
+            }),
+        ));
+        for (idx, u) in usages
+            .iter()
+            .filter(|u| u.iface.kind != "replay")
+            .take(8)
+            .enumerate()
+        {
+            let iface_name = u.iface.name.clone();
+            let on = active_iface.eq_ignore_ascii_case(&iface_name);
+            let ip_tag = u
+                .iface
+                .ipv4
+                .as_deref()
+                .or_else(|| u.iface.ips.first().map(String::as_str))
+                .unwrap_or(if u.iface.up { "up" } else { "down" });
+            let bin_preview: String = u
+                .binaries
+                .iter()
+                .take(2)
+                .map(|b| b.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = if bin_preview.is_empty() {
+                format!("{} · {} ({})", iface_name, ip_tag, u.conn_count)
+            } else {
+                format!(
+                    "{} · {} ({}) · {}",
+                    iface_name, ip_tag, u.conn_count, bin_preview
+                )
+            };
+            let filter_target = iface_name.clone();
+            iface_chips.push(frame::compact_action(
+                SharedString::from(format!("iface-chip-{idx}")),
+                label,
+                ink,
+                on,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    if this
+                        .network
+                        .conn_filter_iface
+                        .eq_ignore_ascii_case(&filter_target)
+                    {
+                        this.network.conn_filter_iface.clear();
+                    } else {
+                        this.network.conn_filter_iface = filter_target.clone();
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        rows.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(6.))
+                .bg(rgb(ink.surface))
+                .border_b_1()
+                .border_color(rgb(ink.outline))
+                .child(tracked_label("Interfaces", ink))
+                .children(iface_chips)
+                .into_any_element(),
+        );
+
+        // 3. Selected Connection Detail Card (when a row is selected)
+        if let Some(sel_idx) = self.network.selected_conn {
+            if let Some(sel) = enriched_all.iter().find(|r| r.index == sel_idx).cloned() {
+                let path_display = sel
+                    .exe_path
+                    .clone()
+                    .unwrap_or_else(|| format!("({})", sel.short_dir));
+                let mut detail_lines = vec![
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(px(DESKTOP_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(ink.on_surface))
+                                .child(format!("Source: {} (PID {})", sel.binary_name, sel.pid)),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(rgb(ink.selected))
+                                .text_size(px(DESKTOP_LABEL))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(ink.on_selected))
+                                .child(sel.origin),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(DESKTOP_LABEL))
+                                .text_color(rgb(ink.variant))
+                                .child(format!(
+                                    "Interface: {} ({})",
+                                    sel.interface_name, sel.local_ip
+                                )),
+                        )
+                        .into_any_element(),
+                    div()
+                        .font_family("Consolas")
+                        .text_size(px(DESKTOP_LABEL))
+                        .text_color(rgb(ink.variant))
+                        .child(format!(
+                            "Path: {path_display}   ·   Endpoint: {} → {} ({} {})",
+                            sel.local,
+                            sel.remote,
+                            sel.proto.to_ascii_uppercase(),
+                            sel.state.to_ascii_uppercase()
+                        ))
+                        .into_any_element(),
+                ];
+                if let Some(peer_bin) = &sel.peer_binary {
+                    let peer_pid_s = sel
+                        .peer_pid
+                        .map(|p| format!("PID {p}"))
+                        .unwrap_or_else(|| "local".into());
+                    let peer_path_s = sel
+                        .peer_path
+                        .as_deref()
+                        .unwrap_or("protected / path unavailable");
+                    detail_lines.push(
+                        div()
+                            .font_family("Consolas")
+                            .text_size(px(DESKTOP_LABEL))
+                            .text_color(rgb(ink.primary))
+                            .child(format!(
+                                "Peer target: {peer_bin} ({peer_pid_s}) · {peer_path_s}"
+                            ))
+                            .into_any_element(),
+                    );
+                }
+
+                let mut sel_actions: Vec<AnyElement> = Vec::new();
+                if let Some(exe_p) = sel.exe_path.clone() {
+                    let lbl = format!("connection {} (PID {})", sel.binary_name, sel.pid);
+                    sel_actions.push(frame::filled_compact(
+                        "sel-decompile",
+                        format!("Decompile {}", sel.binary_name),
+                        ink,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            this.decompile_connection_target(&exe_p, &lbl);
+                            cx.notify();
+                        }),
+                    ));
+                } else {
+                    sel_actions.push(frame::compact_action(
+                        "sel-decompile-unavailable",
+                        "Binary path protected",
+                        ink,
+                        false,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            this.act("net.conn.decompile");
+                            cx.notify();
+                        }),
+                    ));
+                }
+                if let (Some(peer_p), Some(peer_bin)) =
+                    (sel.peer_path.clone(), sel.peer_binary.clone())
+                {
+                    let peer_lbl = format!(
+                        "peer {} (PID {})",
+                        peer_bin,
+                        sel.peer_pid.unwrap_or(0)
+                    );
+                    sel_actions.push(frame::filled_compact(
+                        "sel-decompile-peer",
+                        format!("Decompile peer ({peer_bin})"),
+                        ink,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            this.decompile_connection_target(&peer_p, &peer_lbl);
+                            cx.notify();
+                        }),
+                    ));
+                }
+                let attach_pid = sel.pid;
+                sel_actions.push(frame::compact_action(
+                    "sel-attach",
+                    format!("Attach Debug (PID {attach_pid})"),
+                    ink,
+                    false,
+                    cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                        this.act_line("net.conn.attach", attach_pid.to_string());
+                        cx.notify();
+                    }),
+                ));
+                sel_actions.push(frame::compact_action(
+                    "sel-dig",
+                    "Dig remote",
+                    ink,
+                    false,
+                    cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                        this.network.dig_from_connection(sel_idx);
+                        this.note(this.network.status.clone());
+                        cx.notify();
+                    }),
+                ));
+                sel_actions.push(frame::compact_action(
+                    "sel-allow-once",
+                    "Allow once",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("tray-allow");
+                        cx.notify();
+                    }),
+                ));
+                sel_actions.push(frame::compact_action(
+                    "sel-always-allow",
+                    "Always allow",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("tray-always");
+                        cx.notify();
+                    }),
+                ));
+                sel_actions.push(frame::compact_action(
+                    "sel-quarantine",
+                    "Quarantine",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("tray-quarantine");
+                        cx.notify();
+                    }),
+                ));
+                sel_actions.push(frame::compact_action(
+                    "sel-block-peer",
+                    "Block peer",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("block-peer");
+                        cx.notify();
+                    }),
+                ));
+                detail_lines.push(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .pt(px(2.))
+                        .children(sel_actions)
+                        .into_any_element(),
+                );
+                rows.push(
+                    div()
+                        .id("conn-detail-card")
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .mx(px(12.))
+                        .my(px(8.))
+                        .p(px(12.))
+                        .rounded(px(DESKTOP_RADIUS))
+                        .bg(rgb(ink.container))
+                        .border_1()
+                        .border_color(rgb(ink.outline_strong))
+                        .children(detail_lines)
+                        .into_any_element(),
+                );
+            }
+        }
+
+        // 4. Aligned tabular Connections header
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .w_full()
+                .h(px(DESKTOP_MENU_ROW_H))
+                .px(px(12.))
+                .gap(px(8.))
+                .bg(rgb(ink.container))
+                .border_t_1()
+                .border_b_1()
+                .border_color(rgb(ink.outline))
+                .child(div().w(px(230.)).flex_none().child(tracked_label("Binary / Process", ink)))
+                .child(div().w(px(165.)).flex_none().child(tracked_label("Origin / Interface", ink)))
+                .child(div().w(px(145.)).flex_none().child(tracked_label("Local", ink)))
+                .child(div().flex_1().min_w(px(180.)).child(tracked_label("Remote / Target", ink)))
+                .child(div().w(px(115.)).flex_none().child(tracked_label("Proto / State", ink)))
+                .child(div().w(px(96.)).flex_none().child(tracked_label("Action", ink)))
+                .into_any_element(),
+        );
+
+        if filtered.is_empty() {
+            rows.push(support(
+                if total_n == 0 {
+                    "No connections loaded — click Refresh to query host sockets."
+                } else {
+                    "No connections match the current filter."
+                },
+                ink,
+            ));
+            return;
+        }
+
+        let selected = self.network.selected_conn;
+        for (vis_i, row) in filtered.into_iter().take(120).enumerate() {
+            let orig_idx = row.index;
+            let hot = selected == Some(orig_idx);
+            let fg = if hot { ink.on_selected } else { ink.on_surface };
+            let sub_fg = if hot { ink.on_selected } else { ink.variant };
+            let ctx_template = ConnContextMenu {
+                x: 0.0,
+                y: 0.0,
+                conn_index: Some(orig_idx),
+                binary_name: row.binary_name.clone(),
+                exe_path: row.exe_path.clone(),
+                pid: row.pid,
+                interface_name: row.interface_name.clone(),
+                local: row.local.clone(),
+                remote: row.remote.clone(),
+                proto: row.proto.clone(),
+                state: row.state.clone(),
+                peer_binary: row.peer_binary.clone(),
+                peer_pid: row.peer_pid,
+                peer_path: row.peer_path.clone(),
+            };
+            let remote_sub = if let Some(peer) = &row.peer_binary {
+                format!(
+                    "→ {} (PID {})",
+                    peer,
+                    row.peer_pid.unwrap_or(0)
+                )
+            } else if let Some(svc) = row.service_hint {
+                svc.to_string()
+            } else {
+                String::new()
+            };
+            let action_el = if let Some(exe_p) = row.exe_path.clone() {
+                let lbl = format!("connection {} (PID {})", row.binary_name, row.pid);
+                div()
+                    .id(SharedString::from(format!("conn-dec-{vis_i}")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(24.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .bg(rgb(ink.primary))
+                    .hover(|s| s.bg(rgb(ink.primary_hover)))
+                    .text_color(rgb(ink.on_primary))
+                    .text_size(px(DESKTOP_LABEL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor(gpui::CursorStyle::PointingHand)
+                    .child("Decompile")
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.network.select_connection(orig_idx);
+                            this.decompile_connection_target(&exe_p, &lbl);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(px(DESKTOP_LABEL))
+                    .text_color(rgb(sub_fg))
+                    .child(if row.pid == 0 || row.pid == 4 {
+                        "Kernel"
+                    } else {
+                        "Protected"
+                    })
+                    .into_any_element()
+            };
+
+            let mut item = div()
+                .id(SharedString::from(format!("conn-{orig_idx}")))
+                .flex()
+                .items_center()
+                .w_full()
+                .h(px(44.))
+                .px(px(12.))
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(rgb(ink.outline))
+                .cursor(gpui::CursorStyle::PointingHand)
+                .child(
+                    div()
+                        .w(px(230.))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(
+                                    div()
+                                        .text_size(px(crate::gpui_layout::DESKTOP_MENU))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(fg))
+                                        .child(row.binary_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(sub_fg))
+                                        .child(format!("PID {}", row.pid)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(px(11.))
+                                .text_color(rgb(sub_fg))
+                                .child(row.short_dir.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(165.))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if hot { ink.on_selected } else { ink.primary }))
+                                .whitespace_nowrap()
+                                .child(row.origin),
+                        )
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(px(DESKTOP_LABEL))
+                                .text_color(rgb(fg))
+                                .child(row.interface_name.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(145.))
+                        .flex_none()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .font_family("Consolas")
+                        .text_size(px(DESKTOP_LABEL))
+                        .text_color(rgb(fg))
+                        .child(row.local.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.))
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .font_family("Consolas")
+                                .text_size(px(DESKTOP_LABEL))
+                                .text_color(rgb(fg))
+                                .child(row.remote.clone()),
+                        )
+                        .when(!remote_sub.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(11.))
+                                    .font_weight(if row.peer_binary.is_some() {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(if row.peer_binary.is_some() && !hot {
+                                        ink.primary
+                                    } else {
+                                        sub_fg
+                                    }))
+                                    .child(remote_sub),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(115.))
+                        .flex_none()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .font_family("Consolas")
+                        .text_size(px(DESKTOP_LABEL))
+                        .text_color(rgb(sub_fg))
+                        .child(if row.proto.eq_ignore_ascii_case(&row.state) {
+                            row.proto.to_ascii_uppercase()
+                        } else {
+                            format!(
+                                "{} {}",
+                                row.proto.to_ascii_uppercase(),
+                                row.state.to_ascii_uppercase()
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(96.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .child(action_el),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                        this.conn_ctx_menu = None;
+                        this.network.select_connection(orig_idx);
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.menu_open.clear();
+                        this.gear_open = false;
+                        this.network.select_connection(orig_idx);
+                        let mut m = ctx_template.clone();
+                        m.x = f32::from(ev.position.x);
+                        m.y = f32::from(ev.position.y);
+                        this.conn_ctx_menu = Some(m);
+                        cx.notify();
+                    }),
+                );
+            if hot {
+                item = item.bg(rgb(ink.selected));
+            } else {
+                item = item.hover(|style| style.bg(rgb(ink.hover)));
+            }
+            rows.push(item.into_any_element());
+        }
+    }
+
+    fn capture_rows(&mut self, rows: &mut Vec<AnyElement>, ink: Ink, cx: &mut Context<Self>) {
+        if self.network.iface_infos.is_empty() {
+            self.network.refresh_ifaces();
+        }
+        let enriched = self.network.enriched_connections();
+        let usages = crate::network::correlate_interfaces(&self.network.iface_infos, &enriched);
+        rows.push(section_head("Network Interfaces & Capture", ink));
+        rows.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .bg(rgb(ink.low))
+                .border_b_1()
+                .border_color(rgb(ink.outline))
+                .child(
+                    div()
+                        .text_size(px(crate::gpui_layout::DESKTOP_MENU))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(ink.on_surface))
+                        .child(format!("Selected: {}", self.network.iface)),
+                )
+                .child(frame::compact_action(
+                    "refresh-ifaces",
+                    "Refresh interfaces",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.network.refresh_ifaces();
+                        this.network.refresh_connections();
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "cap-browse",
+                    "Browse replay…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.begin_dialog("net.capture.browse", false, || {
+                                rfd::FileDialog::new()
+                                    .add_filter("Capture", &["grncap", "pcap"])
+                                    .pick_file()
+                                    .into_iter()
+                                    .collect()
+                            });
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .child(frame::filled_compact(
+                    "cap-start",
+                    "Start capture",
+                    ink,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.network.start_capture();
+                        this.note(
+                            this.network
+                                .last_error
+                                .clone()
+                                .unwrap_or_else(|| this.network.status.clone()),
+                        );
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "cap-stop",
+                    "Stop capture",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.network.stop_capture();
+                        this.note(
+                            this.network
+                                .last_error
+                                .clone()
+                                .unwrap_or_else(|| this.network.status.clone()),
+                        );
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "cap-flows",
+                    "Refresh flows",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.network.refresh_flows();
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "cap-detect",
+                    "Detect",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("net.capture.detect");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "cap-pivots",
+                    "Pivots",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("net.capture.pivots");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+
+        let current = self.network.iface.clone();
+        for (i, u) in usages.into_iter().enumerate() {
+            let name = u.iface.name.clone();
+            let hot = name == current;
+            let status_txt = if u.iface.kind == "replay" {
+                "REPLAY"
+            } else if u.iface.loopback {
+                "LOOPBACK"
+            } else if u.iface.up {
+                "UP"
+            } else {
+                "DOWN"
+            };
+            let ip_list = if u.iface.ips.is_empty() {
+                u.iface
+                    .ipv4
+                    .clone()
+                    .unwrap_or_else(|| "No IP assigned".into())
+            } else {
+                u.iface.ips.iter().take(3).cloned().collect::<Vec<_>>().join("  ·  ")
+            };
+            let mut bin_chips: Vec<AnyElement> = Vec::new();
+            for (bi, b) in u.binaries.iter().take(8).enumerate() {
+                let b_name = b.name.clone();
+                let b_pid = b.pid;
+                let b_path = b.exe_path.clone();
+                let iface_for_chip = name.clone();
+                let chip_label = format!("{} ({})", b.name, b.conn_count);
+                let chip_ctx = ConnContextMenu {
+                    x: 0.0,
+                    y: 0.0,
+                    conn_index: None,
+                    binary_name: b_name.clone(),
+                    exe_path: b_path.clone(),
+                    pid: b_pid,
+                    interface_name: iface_for_chip.clone(),
+                    local: u.iface.ipv4.clone().unwrap_or_default(),
+                    remote: String::new(),
+                    proto: "tcp".into(),
+                    state: "active".into(),
+                    peer_binary: None,
+                    peer_pid: None,
+                    peer_path: None,
+                };
+                bin_chips.push(
+                    div()
+                        .id(SharedString::from(format!("iface-{i}-bin-{bi}")))
+                        .flex()
+                        .items_center()
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded_full()
+                        .bg(rgb(ink.high))
+                        .border_1()
+                        .border_color(rgb(ink.outline))
+                        .hover(|s| s.bg(rgb(ink.selected)))
+                        .text_size(px(11.))
+                        .text_color(rgb(ink.on_surface))
+                        .cursor(gpui::CursorStyle::PointingHand)
+                        .child(chip_label)
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.network.conn_filter_iface = iface_for_chip.clone();
+                                this.network.conn_filter_query = b_name.clone();
+                                this.network.focus_tab(crate::network::NetworkPane::Connections);
+                                this.note(format!("Filtered {} on {}", b_name, iface_for_chip));
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.menu_open.clear();
+                                this.gear_open = false;
+                                let mut m = chip_ctx.clone();
+                                m.x = f32::from(ev.position.x);
+                                m.y = f32::from(ev.position.y);
+                                this.conn_ctx_menu = Some(m);
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let click_name = name.clone();
+            let mut card = div()
+                .id(SharedString::from(format!("iface-card-{i}")))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .mx(px(12.))
+                .my(px(4.))
+                .p(px(10.))
+                .rounded(px(DESKTOP_RADIUS))
+                .border_1()
+                .border_color(rgb(if hot { ink.primary } else { ink.outline }))
+                .cursor(gpui::CursorStyle::PointingHand)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(DESKTOP_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if hot {
+                                            ink.on_selected
+                                        } else {
+                                            ink.on_surface
+                                        }))
+                                        .child(name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(if u.iface.up { ink.selected } else { ink.high }))
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if u.iface.up {
+                                            ink.on_selected
+                                        } else {
+                                            ink.variant
+                                        }))
+                                        .child(status_txt),
+                                )
+                                .when(!u.iface.description.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(DESKTOP_LABEL))
+                                            .text_color(rgb(ink.variant))
+                                            .child(u.iface.description.clone()),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(DESKTOP_LABEL))
+                                .text_color(rgb(ink.variant))
+                                .child(format!("{} active conn(s)", u.conn_count)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(12.))
+                        .font_family("Consolas")
+                        .text_size(px(DESKTOP_LABEL))
+                        .text_color(rgb(ink.variant))
+                        .child(ip_list)
+                        .when_some(u.iface.guid.clone(), |el, guid| {
+                            el.child(div().text_size(px(11.)).child(guid))
+                        }),
+                )
+                .when(!bin_chips.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .pt(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(ink.variant))
+                                    .child("Active binaries:"),
+                            )
+                            .children(bin_chips),
+                    )
+                })
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                        this.network.iface = click_name.clone();
+                        this.note(format!("Selected capture interface {}", click_name));
+                        cx.notify();
+                    }),
+                );
+            if hot {
+                card = card.bg(rgb(ink.selected));
+            } else {
+                card = card.bg(rgb(ink.container)).hover(|s| s.bg(rgb(ink.hover)));
+            }
+            rows.push(card.into_any_element());
+        }
+
+        if let Some(info) = &self.network.session_info {
+            rows.push(text_line(
+                format!(
+                    "Session {} · running {} · {} bytes",
+                    info.session_id, info.running, info.bytes_written
+                ),
+                ink,
+            ));
+        } else if let Some(id) = &self.network.session_id {
+            rows.push(text_line(format!("Session {id}"), ink));
+        }
+        rows.push(support(
+            format!("{} flows cached", self.network.flows_cache.len()),
+            ink,
+        ));
+    }
+
+    fn alert_rows(&mut self, rows: &mut Vec<AnyElement>, ink: Ink, cx: &mut Context<Self>) {
+        rows.push(section_head("Alerts", ink));
+        rows.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .child(frame::compact_action(
+                    "refresh-alerts",
+                    "Refresh alerts",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.network.refresh_alerts_from_buffer();
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "alerts-detect-cap",
+                    "Detect on capture",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("net.alerts.detect_capture");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "alerts-detect-file",
+                    "Detect file…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.begin_dialog("net.alerts.detect_file", false, || {
+                                rfd::FileDialog::new()
+                                    .add_filter("Capture", &["grncap", "pcap", "bin"])
+                                    .pick_file()
+                                    .into_iter()
+                                    .collect()
+                            });
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .into_any_element(),
+        );
+        let alerts = self.network.alerts.clone();
+        if alerts.is_empty() {
+            rows.push(support("No alerts", ink));
+            return;
+        }
+        let selected_alert = self.network.selected_alert;
+        for (i, alert) in alerts.into_iter().take(60).enumerate() {
+            let hot = selected_alert == Some(i);
+            let owner_path = alert
+                .owner
+                .as_ref()
+                .and_then(|o| o.image_path.clone())
+                .filter(|s| !s.trim().is_empty());
+            let owner_pid = alert.owner.as_ref().map(|o| o.pid).unwrap_or(0);
+            let owner_name = owner_path
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).file_name().and_then(|s| s.to_str()))
+                .unwrap_or("unknown")
+                .to_string();
+            let remote = alert
+                .flow_key
+                .as_ref()
+                .map(|fk| format!("{}:{}", fk.dst, fk.dst_port))
+                .or_else(|| alert.host.clone())
+                .unwrap_or_default();
+            let local = alert
+                .flow_key
+                .as_ref()
+                .map(|fk| format!("{}:{}", fk.src, fk.src_port))
+                .unwrap_or_default();
+            let ctx_template = ConnContextMenu {
+                x: 0.0,
+                y: 0.0,
+                conn_index: None,
+                binary_name: owner_name.clone(),
+                exe_path: owner_path.clone(),
+                pid: owner_pid,
+                interface_name: String::new(),
+                local,
+                remote,
+                proto: alert
+                    .flow_key
+                    .as_ref()
+                    .map(|fk| fk.proto.clone())
+                    .unwrap_or_else(|| "tcp".into()),
+                state: alert.action.clone(),
+                peer_binary: None,
+                peer_pid: None,
+                peer_path: None,
+            };
+            let mut row = div()
+                .id(SharedString::from(format!("alert-{i}")))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .w_full()
+                .h(px(36.))
+                .px(px(12.))
+                .border_b_1()
+                .border_color(rgb(ink.outline))
+                .cursor(gpui::CursorStyle::PointingHand)
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(crate::gpui_layout::DESKTOP_MENU))
+                        .text_color(rgb(if hot { ink.on_selected } else { ink.on_surface }))
+                        .child(format!(
+                            "[{}] s{} SID {} · {} · {}",
+                            alert.action.to_ascii_uppercase(),
+                            alert.severity,
+                            alert.sid,
+                            owner_name,
+                            alert.msg
+                        )),
+                )
+                .when_some(owner_path.clone(), |el, path| {
+                    let lbl = format!("alert SID {} ({})", alert.sid, owner_name);
+                    el.child(frame::compact_action(
+                        SharedString::from(format!("alert-dec-{i}")),
+                        "Decompile",
+                        ink,
+                        false,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.decompile_connection_target(&path, &lbl);
+                            cx.notify();
+                        }),
+                    ))
+                })
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                        this.network.selected_alert = Some(i);
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.network.selected_alert = Some(i);
+                        let mut m = ctx_template.clone();
+                        m.x = f32::from(ev.position.x);
+                        m.y = f32::from(ev.position.y);
+                        this.conn_ctx_menu = Some(m);
+                        cx.notify();
+                    }),
+                );
+            if hot {
+                row = row.bg(rgb(ink.selected));
+            } else {
+                row = row.hover(|s| s.bg(rgb(ink.hover)));
+            }
+            rows.push(row.into_any_element());
+        }
+    }
+
+    fn rules_rows(&mut self, rows: &mut Vec<AnyElement>, ink: Ink, cx: &mut Context<Self>) {
+        rows.push(section_head("Rules", ink));
+        rows.push(text_line(self.network.rules_path.clone(), ink));
+        rows.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .child(frame::compact_action(
+                    "rules-install-mini",
+                    "Install mini ET Open",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("net.rules.install_mini");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "rules-browse",
+                    "Browse rules…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.begin_dialog("net.rules.browse", false, || {
+                                rfd::FileDialog::new()
+                                    .add_filter("Rules", &["rules", "txt"])
+                                    .pick_file()
+                                    .into_iter()
+                                    .collect()
+                            });
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .child(frame::filled_compact(
+                    "check-rules",
+                    "Check rules",
+                    ink,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.network.check_rules();
+                        this.note(
+                            this.network
+                                .last_error
+                                .clone()
+                                .unwrap_or_else(|| this.network.status.clone()),
+                        );
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        if let Some(ok) = self.network.rules_check_ok {
+            rows.push(text_line(if ok { "Rules check OK" } else { "Rules check failed" }, ink));
+        }
+        for warning in self.network.rules_warnings.iter().take(20).cloned() {
+            rows.push(text_line(warning, ink));
+        }
+    }
+
+    fn dig_rows(&mut self, rows: &mut Vec<AnyElement>, ink: Ink, cx: &mut Context<Self>) {
+        rows.push(section_head("Dig", ink));
+        let path = if self.network.dig_path.is_empty() {
+            self.binary_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(none)".into())
+        } else {
+            self.network.dig_path.clone()
+        };
+        rows.push(text_line(
+            format!(
+                "Target: {path}  ·  Host: {}  ·  PID: {}",
+                if self.network.dig_host.is_empty() { "—" } else { &self.network.dig_host },
+                if self.network.dig_pid.is_empty() { "—" } else { &self.network.dig_pid },
+            ),
+            ink,
+        ));
+        rows.push(self.line_input_row("dig-line", "Enter host or PID for Dig…", ink, cx));
+        rows.push(support(
+            "Dig attach-live stays off until enabled. Execute runs the compiled offline playbook.",
+            ink,
+        ));
+        rows.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .child(frame::compact_action(
+                    "dig-browse",
+                    "Browse binary…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.begin_dialog("net.dig.browse", false, || {
+                                rfd::FileDialog::new().pick_file().into_iter().collect()
+                            });
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "dig-use-program",
+                    "Use open program",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("dig-use-program");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "dig-host",
+                    "Set host from line",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("dig-host");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "dig-pid",
+                    "Set PID from line",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("dig-pid");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "dig-compile",
+                    "Compile playbook",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("dig-compile");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::filled_compact(
+                    "dig-exec",
+                    "Execute dig",
+                    ink,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("dig-exec");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "dig-open-reverse",
+                    "Decompile in Reverse",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("net.dig.open_listing");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        if let Some(result) = &self.network.dig_result {
+            rows.push(text_line(
+                format!("{} · {} findings", result.status, result.findings.len()),
+                ink,
+            ));
+            for finding in result.findings.iter().take(20) {
+                rows.push(text_line(format!("{} {}", finding.kind, finding.detail), ink));
+            }
+        } else if self.network.dig_plan.is_some() {
+            rows.push(support("Playbook compiled", ink));
+        }
+    }
+
+    fn conn_ctx_menu_float(
+        &mut self,
+        ink: Ink,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let menu = self.conn_ctx_menu.clone()?;
+        let mut items: Vec<AnyElement> = Vec::new();
+        let make_item = |id: &'static str,
+                         label: String,
+                         emphasize: bool,
+                         enabled: bool,
+                         on_up: Box<dyn Fn(&MouseUpEvent, &mut Window, &mut App)>|
+         -> AnyElement {
+            let fg = if !enabled {
+                ink.variant
+            } else if emphasize {
+                ink.primary
+            } else {
+                ink.on_surface
+            };
+            let mut row = div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(DESKTOP_MENU_ROW_H))
+                .w_full()
+                .px(px(12.))
+                .text_size(px(crate::gpui_layout::DESKTOP_MENU))
+                .font_weight(if emphasize {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(fg))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(label);
+            if enabled {
+                row = row
+                    .cursor(gpui::CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(ink.hover)))
+                    .on_mouse_up(MouseButton::Left, move |ev, w, app| on_up(ev, w, app));
+            }
+            row.into_any_element()
+        };
+
+        // 1. Decompile target binary
+        if let Some(exe_p) = menu.exe_path.clone() {
+            let lbl = format!("connection {} (PID {})", menu.binary_name, menu.pid);
+            let bin = menu.binary_name.clone();
+            items.push(make_item(
+                "ctx-decompile",
+                format!("Decompile target binary ({bin})"),
+                true,
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.decompile_connection_target(&exe_p, &lbl);
+                    cx.notify();
+                })),
+            ));
+        } else {
+            let bin = menu.binary_name.clone();
+            items.push(make_item(
+                "ctx-decompile-none",
+                format!("Decompile unavailable ({bin} protected)"),
+                false,
+                false,
+                Box::new(|_, _, _| {}),
+            ));
+        }
+
+        // 2. Decompile peer binary (if local peer correlated)
+        if let (Some(peer_p), Some(peer_bin)) = (menu.peer_path.clone(), menu.peer_binary.clone()) {
+            let lbl = format!("peer {} (PID {})", peer_bin, menu.peer_pid.unwrap_or(0));
+            items.push(make_item(
+                "ctx-decompile-peer",
+                format!("Decompile peer binary ({peer_bin})"),
+                true,
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.decompile_connection_target(&peer_p, &lbl);
+                    cx.notify();
+                })),
+            ));
+        }
+
+        // 3. Inspect disassembly in Reverse
+        if let Some(exe_p) = menu.exe_path.clone() {
+            let lbl = format!("connection {} (PID {})", menu.binary_name, menu.pid);
+            items.push(make_item(
+                "ctx-inspect-reverse",
+                "Inspect disassembly in Reverse".into(),
+                false,
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.inspect_connection_target(&exe_p, &lbl);
+                    cx.notify();
+                })),
+            ));
+        }
+
+        // 4. Attach Debugger
+        if menu.pid > 0 {
+            let pid = menu.pid;
+            items.push(make_item(
+                "ctx-attach-dbg",
+                format!("Attach Debugger (PID {pid})"),
+                false,
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.conn_ctx_menu = None;
+                    this.act_line("net.conn.attach", pid.to_string());
+                    cx.notify();
+                })),
+            ));
+        }
+
+        // 5. Dig remote target
+        if let Some(conn_idx) = menu.conn_index {
+            let remote_lbl = if menu.remote.is_empty() {
+                "target".to_string()
+            } else {
+                menu.remote.clone()
+            };
+            items.push(make_item(
+                "ctx-dig-remote",
+                format!("Dig remote target ({remote_lbl})"),
+                false,
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.conn_ctx_menu = None;
+                    this.network.dig_from_connection(conn_idx);
+                    this.note(this.network.status.clone());
+                    cx.notify();
+                })),
+            ));
+        }
+
+        // 6. Filter by binary / interface
+        {
+            let bin = menu.binary_name.clone();
+            items.push(make_item(
+                "ctx-filter-bin",
+                format!("Filter by binary ({bin})"),
+                false,
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.conn_ctx_menu = None;
+                    this.network.conn_filter_query = bin.clone();
+                    this.network.focus_tab(crate::network::NetworkPane::Connections);
+                    this.note(format!("Filtered connections by {bin}"));
+                    cx.notify();
+                })),
+            ));
+        }
+        if !menu.interface_name.is_empty() {
+            let iface = menu.interface_name.clone();
+            items.push(make_item(
+                "ctx-filter-iface",
+                format!("Filter by interface ({iface})"),
+                false,
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.conn_ctx_menu = None;
+                    this.network.conn_filter_iface = iface.clone();
+                    this.network.focus_tab(crate::network::NetworkPane::Connections);
+                    this.note(format!("Filtered connections on {iface}"));
+                    cx.notify();
+                })),
+            ));
+        }
+
+        // 7. Copy binary path & copy connection details
+        if let Some(exe_p) = menu.exe_path.clone() {
+            items.push(make_item(
+                "ctx-copy-path",
+                "Copy binary path".into(),
+                false,
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.conn_ctx_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(exe_p.clone()));
+                    this.note(format!("Copied {exe_p}"));
+                    cx.notify();
+                })),
+            ));
+        }
+        {
+            let details = format!(
+                "{} (PID {}) | {} | {} -> {} | {} {} | {}",
+                menu.binary_name,
+                menu.pid,
+                menu.interface_name,
+                menu.local,
+                menu.remote,
+                menu.proto,
+                menu.state,
+                menu.exe_path.as_deref().unwrap_or("protected")
+            );
+            items.push(make_item(
+                "ctx-copy-details",
+                "Copy connection details".into(),
+                false,
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.conn_ctx_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(details.clone()));
+                    this.note("Copied connection details");
+                    cx.notify();
+                })),
+            ));
+        }
+
+        // Separator
+        items.push(
+            div()
+                .w_full()
+                .h(px(1.))
+                .my(px(4.))
+                .bg(rgb(ink.outline))
+                .into_any_element(),
+        );
+
+        // 8. Policy / Enforcement actions
+        items.push(make_item(
+            "ctx-allow-once",
+            "Allow once".into(),
+            false,
+            true,
+            Box::new(cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.conn_ctx_menu = None;
+                this.act("tray-allow");
+                cx.notify();
+            })),
+        ));
+        items.push(make_item(
+            "ctx-always-allow",
+            "Always allow this program".into(),
+            false,
+            true,
+            Box::new(cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.conn_ctx_menu = None;
+                this.act("tray-always");
+                cx.notify();
+            })),
+        ));
+        items.push(make_item(
+            "ctx-quarantine",
+            "Quarantine".into(),
+            false,
+            true,
+            Box::new(cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.conn_ctx_menu = None;
+                this.act("tray-quarantine");
+                cx.notify();
+            })),
+        ));
+
+        let mw = 328.0_f32;
+        let mh = (items.len() as f32) * DESKTOP_MENU_ROW_H + 16.0;
+        let vp = window.viewport_size();
+        let vw = f32::from(vp.width).max(640.0);
+        let vh = f32::from(vp.height).max(480.0);
+        let x = menu.x.clamp(8.0, (vw - mw - 8.0).max(8.0));
+        let y = menu.y.clamp(DESKTOP_BAR_H, (vh - mh - 36.0).max(DESKTOP_BAR_H));
+
+        Some(
+            div()
+                .id("conn-ctx-menu")
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(mw))
+                .py(px(4.))
+                .rounded(px(DESKTOP_RADIUS))
+                .bg(rgb(ink.container))
+                .border_1()
+                .border_color(rgb(ink.outline_strong))
+                .shadow_lg()
+                .occlude()
+                .flex()
+                .flex_col()
+                .children(items)
+                .into_any_element(),
+        )
+    }
+
+    fn reverse_ctx_menu_float(
+        &mut self,
+        ink: Ink,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let menu = self.reverse_ctx_menu.clone()?;
+        let mut items: Vec<AnyElement> = Vec::new();
+        let make_item = |id: &'static str,
+                         label: String,
+                         emphasize: bool,
+                         on_up: Box<dyn Fn(&MouseUpEvent, &mut Window, &mut App)>|
+         -> AnyElement {
+            let fg = if emphasize { ink.primary } else { ink.on_surface };
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(DESKTOP_MENU_ROW_H))
+                .w_full()
+                .px(px(12.))
+                .text_size(px(crate::gpui_layout::DESKTOP_MENU))
+                .font_weight(if emphasize {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(fg))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .cursor(gpui::CursorStyle::PointingHand)
+                .hover(|s| s.bg(rgb(ink.hover)))
+                .child(label)
+                .on_mouse_up(MouseButton::Left, move |ev, w, app| on_up(ev, w, app))
+                .into_any_element()
+        };
+
+        let va_hex = format!("{:#x}", menu.va);
+        let entry_hex = format!("{:#x}", menu.fn_entry);
+        let fn_name = menu.fn_name.clone();
+
+        {
+            let entry_hex = entry_hex.clone();
+            items.push(make_item(
+                "rev-ctx-decompile",
+                format!("Decompile function ({fn_name})"),
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.reverse_ctx_menu = None;
+                    this.act_line("reverse.ctx.decompile", entry_hex.clone());
+                    cx.notify();
+                })),
+            ));
+        }
+        {
+            let entry_hex = entry_hex.clone();
+            items.push(make_item(
+                "rev-ctx-decompile-full",
+                "Full Decompile · Stage-1 C".into(),
+                true,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.reverse_ctx_menu = None;
+                    this.act_line("reverse.ctx.decompile_full", entry_hex.clone());
+                    cx.notify();
+                })),
+            ));
+        }
+        {
+            let entry_hex = entry_hex.clone();
+            items.push(make_item(
+                "rev-ctx-graph",
+                "Open Function Graph".into(),
+                false,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.reverse_ctx_menu = None;
+                    this.act_line("reverse.ctx.graph", entry_hex.clone());
+                    cx.notify();
+                })),
+            ));
+        }
+        {
+            let va_hex = va_hex.clone();
+            items.push(make_item(
+                "rev-ctx-xrefs",
+                "Show Cross-References (Xrefs)".into(),
+                false,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.reverse_ctx_menu = None;
+                    this.act_line("reverse.ctx.xrefs", va_hex.clone());
+                    cx.notify();
+                })),
+            ));
+        }
+
+        items.push(
+            div()
+                .w_full()
+                .h(px(1.))
+                .my(px(4.))
+                .bg(rgb(ink.outline))
+                .into_any_element(),
+        );
+
+        {
+            let entry_hex = entry_hex.clone();
+            items.push(make_item(
+                "rev-ctx-rename",
+                "Rename function / label (L)".into(),
+                false,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.reverse_ctx_menu = None;
+                    this.act_line("reverse.ctx.rename", entry_hex.clone());
+                    cx.notify();
+                })),
+            ));
+        }
+        {
+            let va_hex = va_hex.clone();
+            items.push(make_item(
+                "rev-ctx-bookmark",
+                "Add Bookmark / Comment".into(),
+                false,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.reverse_ctx_menu = None;
+                    this.act_line("reverse.ctx.bookmark", va_hex.clone());
+                    cx.notify();
+                })),
+            ));
+        }
+
+        items.push(
+            div()
+                .w_full()
+                .h(px(1.))
+                .my(px(4.))
+                .bg(rgb(ink.outline))
+                .into_any_element(),
+        );
+
+        {
+            let va_copy = va_hex.clone();
+            items.push(make_item(
+                "rev-ctx-copy-va",
+                format!("Copy address ({va_copy})"),
+                false,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.reverse_ctx_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(va_copy.clone()));
+                    this.note(format!("Copied {va_copy}"));
+                    cx.notify();
+                })),
+            ));
+        }
+        if let Some(insn_text) = menu.insn_text.clone() {
+            items.push(make_item(
+                "rev-ctx-copy-insn",
+                "Copy instruction".into(),
+                false,
+                Box::new(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.reverse_ctx_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(insn_text.clone()));
+                    this.note(format!("Copied {insn_text}"));
+                    cx.notify();
+                })),
+            ));
+        }
+
+        let mw = 336.0_f32;
+        let mh = (items.len() as f32) * DESKTOP_MENU_ROW_H + 16.0;
+        let vp = window.viewport_size();
+        let vw = f32::from(vp.width).max(640.0);
+        let vh = f32::from(vp.height).max(480.0);
+        let x = menu.x.clamp(8.0, (vw - mw - 8.0).max(8.0));
+        let y = menu.y.clamp(DESKTOP_BAR_H, (vh - mh - 36.0).max(DESKTOP_BAR_H));
+
+        Some(
+            div()
+                .id("reverse-ctx-menu")
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(mw))
+                .py(px(4.))
+                .rounded(px(DESKTOP_RADIUS))
+                .bg(rgb(ink.container))
+                .border_1()
+                .border_color(rgb(ink.outline_strong))
+                .shadow_lg()
+                .occlude()
+                .flex()
+                .flex_col()
+                .children(items)
+                .into_any_element(),
+        )
+    }
+
+    fn dialog_view(&mut self, dialog: Dialog, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = Vec::new();
+        let mut actions = vec![text_action(
+            "dlg-close",
+            "Cancel",
+            ink,
+            false,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.dialog = None;
+                cx.notify();
+            }),
+        )];
+        match dialog {
+            Dialog::Goto => {
+                rows.push(support(
+                    format!("Address {}", display_hex(&self.goto_buf)),
+                    ink,
+                ));
+                let mut keys = Vec::new();
+                for ch in [
+                    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+                ] {
+                    keys.push(button(
+                        SharedString::from(format!("hex-{ch}")),
+                        ch.to_string(),
+                        ink,
+                        false,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            this.goto_buf.push(ch);
+                            cx.notify();
+                        }),
+                    ));
+                }
+                rows.push(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(keys)
+                        .into_any_element(),
+                );
+                rows.push(button(
+                    "hex-bs",
+                    "Backspace",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.goto_buf.pop();
+                        cx.notify();
+                    }),
+                ));
+                actions.push(text_action(
+                    "hex-go",
+                    "Go",
+                    ink,
+                    true,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.go_to_buf();
+                        cx.notify();
+                    }),
+                ));
+                if self.program.as_ref().and_then(|p| p.entry).is_some() {
+                    rows.push(button(
+                        "hex-entry",
+                        "Entry",
+                        ink,
+                        false,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            if let Some(va) = this.program.as_ref().and_then(|p| p.entry) {
+                                this.goto_buf = format!("{va:x}");
+                                this.go_to_buf();
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                }
+            }
+            Dialog::Analyze => {
+                rows.push(support(
+                    "Default analyzers start selected. Run does not start until this click.",
+                    ink,
+                ));
+                rows.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(frame::compact_action(
+                            "analysis-defaults",
+                            "Select defaults",
+                            ink,
+                            false,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.analyze_on = ghidrust_core::analyzer_catalog()
+                                    .into_iter()
+                                    .map(|info| (info.name, info.default_enabled))
+                                    .collect();
+                                this.note("Default analyzers selected");
+                                cx.notify();
+                            }),
+                        ))
+                        .child(frame::compact_action(
+                            "analysis-all",
+                            "Select all",
+                            ink,
+                            false,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("analysis.dlg.all");
+                                cx.notify();
+                            }),
+                        ))
+                        .child(frame::compact_action(
+                            "analysis-clear",
+                            "Clear all",
+                            ink,
+                            false,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("analysis.dlg.clear");
+                                cx.notify();
+                            }),
+                        ))
+                        .into_any_element(),
+                );
+                if !self.analyze_summary.is_empty() {
+                    for (i, line) in self.analyze_summary.lines().take(12).enumerate() {
+                        rows.push(text_line(format!("as{i} {line}"), ink));
+                    }
+                }
+                let toggles = self.analyze_on.clone();
+                for (name, on) in toggles {
+                    let mark = if on { "on" } else { "off" };
+                    rows.push(button(
+                        SharedString::from(format!("az-{name}")),
+                        format!("{mark}  {name}"),
+                        ink,
+                        on,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            if let Some(slot) = this.analyze_on.iter_mut().find(|(n, _)| n == &name)
+                            {
+                                slot.1 = !slot.1;
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                }
+                actions.push(text_action(
+                    "analyze-run",
+                    "Run",
+                    ink,
+                    true,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.run_analyze();
+                        cx.notify();
+                    }),
+                ));
+            }
+            Dialog::Launch => {
+                let image = if self.debugger.launch_image.is_empty() {
+                    "No image".to_string()
+                } else {
+                    self.debugger.launch_image.clone()
+                };
+                rows.push(support(format!("Image: {image}"), ink));
+                rows.push(support(
+                    format!(
+                        "Args: {}  ·  CWD: {}",
+                        if self.debugger.launch_args.is_empty() {
+                            "—"
+                        } else {
+                            &self.debugger.launch_args
+                        },
+                        if self.debugger.launch_cwd.is_empty() {
+                            "—"
+                        } else {
+                            &self.debugger.launch_cwd
+                        }
+                    ),
+                    ink,
+                ));
+                rows.push(self.line_input_row("launch-line", "Type launch args or working directory…", ink, cx));
+                rows.push(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(frame::compact_action(
+                            "launch-pick",
+                            "Pick executable…",
+                            ink,
+                            false,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.begin_dialog("launch-pick", false, || {
+                                    rfd::FileDialog::new().pick_file().into_iter().collect()
+                                });
+                                cx.notify();
+                            }),
+                        ))
+                        .child(frame::compact_action(
+                            "launch-mode",
+                            format!("Mode: {}", self.debugger.attach_mode.as_str()),
+                            ink,
+                            self.debugger.attach_mode == ghidrust_core::process::SessionMode::Debug,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("dbg-mode");
+                                cx.notify();
+                            }),
+                        ))
+                        .child(frame::compact_action(
+                            "launch-set-args",
+                            "Set args",
+                            ink,
+                            false,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("dbg-launch-args");
+                                cx.notify();
+                            }),
+                        ))
+                        .child(frame::compact_action(
+                            "launch-set-cwd",
+                            "Set CWD",
+                            ink,
+                            false,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("dbg-launch-cwd");
+                                cx.notify();
+                            }),
+                        ))
+                        .into_any_element(),
+                );
+                actions.push(text_action(
+                    "launch-go",
+                    "Launch",
+                    ink,
+                    true,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("launch-go");
+                        cx.notify();
+                    }),
+                ));
+            }
+            Dialog::Bookmark | Dialog::Equate | Dialog::Processor | Dialog::Decode | Dialog::Gpu | Dialog::ApplyType => {
+                self.fill_extra_dialog(dialog, &mut rows, ink, cx);
+            }
+        }
+        dialog_card(dialog_name(dialog), rows, actions, ink)
+    }
+
+    fn status_text(&self) -> String {
+        if let Some((label, frac)) = self.analysis_fraction() {
+            return format!(
+                "{} · {label} · {:.0}%",
+                self.workspace.label(),
+                frac * 100.0
+            );
+        }
+        if let Some(banner) = &self.analysis_done_banner {
+            return format!("{} · {banner}", self.workspace.label());
+        }
+        format!("{} · {}", self.workspace.label(), self.status)
+    }
+
+    fn gear_popup(&mut self, ink: Ink, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !self.gear_open {
+            return Vec::new();
+        }
+        let mut rows = Vec::new();
+        for (label, id) in [
+            ("Appearance", "appearance"),
+            ("Plugins", "plugins"),
+            ("Layouts", "layouts"),
+            ("Preferences", "preferences"),
+            ("Help", "help"),
+            ("About", "about"),
+            ("Exit", "exit"),
+        ] {
+            if id == "exit" {
+                rows.push(
+                    div()
+                        .w_full()
+                        .h(px(1.))
+                        .my(px(4.))
+                        .bg(rgb(ink.outline))
+                        .into_any_element(),
+                );
+            }
+            rows.push(button(
+                SharedString::from(format!("gear-{id}")),
+                label,
+                ink,
+                false,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.gear_open = false;
+                    if id != "exit" {
+                        this.settings_page = match id {
+                            "plugins" => "Plugins",
+                            "layouts" => "Layouts",
+                            "preferences" => "Preferences",
+                            "help" => "Help",
+                            "about" => "About",
+                            _ => "Appearance",
+                        }
+                        .to_string();
+                    }
+                    let action = match id {
+                        "exit" => "gear-exit",
+                        "about" => "gear-about",
+                        "plugins" => "gear-plugins",
+                        "layouts" => "gear-layouts",
+                        "preferences" => "gear-preferences",
+                        "help" => "gear-help",
+                        _ => "gear-appearance",
+                    };
+                    this.act(action);
+                    if this.quit_requested {
+                        cx.quit();
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        vec![div()
+            .flex()
+            .flex_col()
+            .w(px(220.))
+            .py(px(4.))
+            .rounded(px(DESKTOP_RADIUS))
+            .bg(rgb(ink.container))
+            .border_1()
+            .border_color(rgb(ink.outline))
+            .overflow_hidden()
+            .shadow_md()
+            .children(rows)
+            .into_any_element()]
+    }
+
+    fn analysis_strip(&mut self, ink: Ink, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // Reverse renders its own integrated Program & Analysis Status Bar directly.
+        if self.workspace == Workspace::Reverse && self.program.is_some() && self.dialog.is_none() {
+            return Vec::new();
+        }
+        if let Some((label, frac)) = self.analysis_fraction() {
+            let width = (frac.clamp(0.0, 1.0) * 360.0).max(2.0);
+            return vec![div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px(px(12.))
+                .py(px(8.))
+                .bg(rgb(ink.bar))
+                .border_b_1()
+                .border_color(rgb(ink.outline))
+                .child(text_line(label, ink))
+                .child(
+                    div()
+                        .w(px(360.))
+                        .h(px(8.))
+                        .bg(rgb(ink.outline))
+                        .child(div().w(px(width)).h(px(8.)).bg(rgb(ink.selected))),
+                )
+                .child(text_line(format!("{:.0}%", frac * 100.0), ink))
+                .into_any_element()];
+        }
+        let Some(banner) = self.analysis_done_banner.clone() else {
+            return Vec::new();
+        };
+        vec![div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(12.))
+            .py(px(8.))
+            .bg(rgb(ink.bar))
+            .border_b_1()
+            .border_color(rgb(ink.outline))
+            .child(text_line(banner, ink))
+            .child(button(
+                "banner-dismiss",
+                "Dismiss",
+                ink,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.analysis_done_banner = None;
+                    cx.notify();
+                }),
+            ))
+            .child(button(
+                "banner-overview",
+                "Overview",
+                ink,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.analysis_done_banner = None;
+                    this.act("overview.show");
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()]
+    }
+
+    fn status_bar(&self, ink: Ink) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(28.))
+            .px(px(12.))
+            .bg(rgb(ink.status))
+            .text_color(rgb(ink.status_ink))
+            .text_size(px(12.))
+            .border_t_1()
+            .border_color(rgb(ink.outline))
+            .child(SharedString::from(self.status_text()))
+            .into_any_element()
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ink = self.ink();
+        let bar = self.chrome_bar(ink, cx);
+        let menu = self.menu_float(ink, cx);
+        let gear = self.gear_float(ink, cx);
+        let ctx_menu = self.conn_ctx_menu_float(ink, window, cx);
+        let rev_ctx_menu = self.reverse_ctx_menu_float(ink, window, cx);
+        let popup =
+            menu.is_some() || gear.is_some() || ctx_menu.is_some() || rev_ctx_menu.is_some();
+        let banner = self.analysis_strip(ink, cx);
+        let kind = crate::gpui_layout::body(
+            self.workspace_ready,
+            self.program.is_some(),
+            self.workspace.label(),
+            self.palette_open,
+            &self.tool,
+        );
+        let show_rail = self.workspace_ready
+            || self.program.is_some()
+            || matches!(
+                kind,
+                crate::gpui_layout::Body::CodeBrowser
+                    | crate::gpui_layout::Body::Tool
+                    | crate::gpui_layout::Body::Settings
+                    | crate::gpui_layout::Body::Defend
+                    | crate::gpui_layout::Body::Debug
+                    | crate::gpui_layout::Body::Agent
+            );
+        let body = if show_rail {
+            let rail = self.rail(ink, cx);
+            let center = self.center(ink, window, cx);
+            div()
+                .flex()
+                .flex_1()
+                .w_full()
+                .overflow_hidden()
+                .child(rail)
+                .child(center)
+                .into_any_element()
+        } else {
+            self.center(ink, window, cx)
+        };
+        let status = self.status_bar(ink);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .relative()
+            .bg(rgb(ink.surface))
+            .text_color(rgb(ink.on_surface))
+            .text_size(px(DESKTOP_BODY))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let key = ev.keystroke.key.as_str();
+                let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+                if ctrl && key == "k" {
+                    this.conn_ctx_menu = None;
+                    this.reverse_ctx_menu = None;
+                    this.act("chrome.palette");
+                    this.focus.focus(window);
+                    cx.notify();
+                    return;
+                }
+                if key == "escape" {
+                    if this.conn_ctx_menu.is_some() || this.reverse_ctx_menu.is_some() {
+                        this.conn_ctx_menu = None;
+                        this.reverse_ctx_menu = None;
+                    } else if !this.menu_open.is_empty() {
+                        this.menu_open.clear();
+                    } else if this.palette_open {
+                        this.palette_open = false;
+                        this.capture_line = false;
+                    } else if this.gear_open {
+                        this.gear_open = false;
+                    } else if this.dialog.is_some() {
+                        this.dialog = None;
+                    } else if !this.tool.is_empty() {
+                        this.tool.clear();
+                        if this.program.is_some() {
+                            this.workspace = Workspace::Reverse;
+                        }
+                    } else {
+                        this.capture_line = false;
+                    }
+                    cx.notify();
+                    return;
+                }
+                if this.dialog == Some(Dialog::Goto) {
+                    if key == "backspace" {
+                        this.goto_buf.pop();
+                        cx.notify();
+                        return;
+                    }
+                    if key == "enter" || key == "return" {
+                        this.go_to_buf();
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(ch) = &ev.keystroke.key_char {
+                        for c in ch.chars() {
+                            if c.is_ascii_hexdigit() {
+                                this.goto_buf.push(c.to_ascii_lowercase());
+                            }
+                        }
+                        cx.notify();
+                        return;
+                    }
+                }
+                if this.capture_line {
+                    if key == "enter" || key == "return" {
+                        this.submit_captured_line();
+                        if this.quit_requested {
+                            cx.quit();
+                            return;
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    this.type_line(&ev.keystroke);
+                    if this.workspace == Workspace::Defend
+                        && this.network.active_tab == crate::network::NetworkPane::Connections
+                    {
+                        this.network.conn_filter_query = this.line.clone();
+                    } else if this.workspace == Workspace::Reverse
+                        && this.tool.is_empty()
+                        && !this.palette_open
+                        && this.dialog.is_none()
+                    {
+                        this.nav_filter = this.line.clone();
+                    }
+                    cx.notify();
+                    return;
+                }
+                // Industry-standard single-key shortcuts inside Reverse when not typing
+                if !ctrl
+                    && !ev.keystroke.modifiers.alt
+                    && this.workspace == Workspace::Reverse
+                    && this.program.is_some()
+                    && this.dialog.is_none()
+                    && !this.palette_open
+                    && this.tool.is_empty()
+                {
+                    match key {
+                        "g" => {
+                            this.act("nav.address");
+                            cx.notify();
+                        }
+                        "l" => {
+                            this.run_menu("listing.ctx.rename");
+                            cx.notify();
+                        }
+                        "x" => {
+                            this.act("search.direct_refs");
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                }
+            }))
+            .child(bar)
+            .children(banner)
+            .child(body)
+            .child(status)
+            .when(popup, |this| {
+                this.child(
+                    div()
+                        .id("popup-dismiss")
+                        .absolute()
+                        .top(px(DESKTOP_BAR_H))
+                        .left(px(0.))
+                        .size_full()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                                this.menu_open.clear();
+                                this.gear_open = false;
+                                this.conn_ctx_menu = None;
+                                this.reverse_ctx_menu = None;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                                this.menu_open.clear();
+                                this.gear_open = false;
+                                this.conn_ctx_menu = None;
+                                this.reverse_ctx_menu = None;
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
+            .children(menu)
+            .children(gear)
+            .children(ctx_menu)
+            .children(rev_ctx_menu)
+    }
+}
+
+fn anchor_probe(key: &str, anchors: &Rc<RefCell<HashMap<String, f32>>>) -> AnyElement {
+    let key = key.to_string();
+    let anchors = anchors.clone();
+    canvas(
+        move |bounds, _, _| {
+            if let Ok(mut map) = anchors.try_borrow_mut() {
+                map.insert(key.clone(), f32::from(bounds.origin.x));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .left(px(0.))
+    .top(px(0.))
+    .into_any_element()
+}
+
+pub fn run() {
+    Application::new().with_assets(marks::IconAssets).run(|cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Ghidrust".into()),
+                    ..Default::default()
+                }),
+                window_min_size: Some(size(px(800.), px(560.))),
+                ..Default::default()
+            },
+            |_, cx| cx.new(Shell::new),
+        )
+        .unwrap();
+        cx.activate(true);
+    });
+}
+
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    ink: Ink,
+    selected: bool,
+    on_up: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let fg = if selected { ink.on_selected } else { ink.on_surface };
+    let mut row = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(DESKTOP_MENU_ROW_H))
+        .px(px(12.))
+        .rounded(px(DESKTOP_RADIUS))
+        .cursor(gpui::CursorStyle::PointingHand)
+        .text_color(rgb(fg))
+        .text_size(px(DESKTOP_BODY));
+    if selected {
+        row = row.bg(rgb(ink.selected));
+    } else {
+        row = row.hover(|style| style.bg(rgb(ink.hover)));
+    }
+    row.child(label.into())
+        .on_mouse_up(MouseButton::Left, on_up)
+        .into_any_element()
+}
+
+fn text_action(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    ink: Ink,
+    emphasize: bool,
+    on_up: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(DESKTOP_LIST_ROW_H))
+        .px(px(12.))
+        .rounded(px(DESKTOP_RADIUS))
+        .cursor(gpui::CursorStyle::PointingHand)
+        .text_size(px(DESKTOP_BODY))
+        .text_color(rgb(if emphasize { ink.primary } else { ink.variant }))
+        .child(label.into())
+        .on_mouse_up(MouseButton::Left, on_up)
+        .into_any_element()
+}
+
+fn icon_button(
+    id: impl Into<gpui::ElementId>,
+    glyph: marks::Glyph,
+    tip: &'static str,
+    badge: Option<String>,
+    ink: Ink,
+    selected: bool,
+    on_up: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let color = if selected { ink.on_selected } else { ink.variant };
+    let mut hit = div()
+        .id(id)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(DESKTOP_HIT))
+        .h(px(DESKTOP_HIT))
+        .rounded_full()
+        .cursor(gpui::CursorStyle::PointingHand)
+        .child(marks::glyph(glyph, color))
+        .tooltip(hover_tip(tip, ink.inverse, ink.inverse_on))
+        .on_mouse_up(MouseButton::Left, on_up);
+    if selected {
+        hit = hit.bg(rgb(ink.selected));
+    } else {
+        hit = hit.hover(|style| style.bg(rgb(ink.hover)));
+    }
+    if let Some(badge) = badge {
+        hit = hit.child(
+            div()
+                .absolute()
+                .top(px(0.))
+                .right(px(0.))
+                .h(px(15.))
+                .min_w(px(15.))
+                .px(px(3.))
+                .rounded_full()
+                .bg(rgb(ink.error))
+                .text_color(rgb(ink.on_error))
+                .text_size(px(9.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(badge),
+        );
+    }
+    hit.into_any_element()
+}
+
+fn hover_tip(
+    label: &'static str,
+    bg: u32,
+    fg: u32,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| {
+        AnyView::from(cx.new(|_| HoverTip {
+            label: label.into(),
+            bg,
+            fg,
+        }))
+    }
+}
+
+struct HoverTip {
+    label: SharedString,
+    bg: u32,
+    fg: u32,
+}
+
+impl gpui::Render for HoverTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .bg(rgb(self.bg))
+            .text_color(rgb(self.fg))
+            .text_size(px(DESKTOP_LABEL))
+            .child(self.label.clone())
+    }
+}
+
+fn dialog_card(
+    title: &str,
+    body: Vec<AnyElement>,
+    actions: Vec<AnyElement>,
+    ink: Ink,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_1()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .bg(rgb(ink.surface))
+        .p(px(DESKTOP_INSET))
+        .child(
+            div()
+                .id("dialog-card")
+                .flex()
+                .flex_col()
+                .w(px(DESKTOP_DIALOG_W))
+                .max_h(px(640.))
+                .p(px(24.))
+                .gap(px(DESKTOP_INSET))
+                .rounded(px(DESKTOP_DIALOG_RADIUS))
+                .bg(rgb(ink.high))
+                .border_1()
+                .border_color(rgb(ink.outline))
+                .child(
+                    div()
+                        .text_size(px(DESKTOP_TITLE))
+                        .text_color(rgb(ink.on_surface))
+                        .child(title.to_string()),
+                )
+                .child(
+                    div()
+                        .id("dialog-scroll")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .gap(px(DESKTOP_SPACE))
+                        .children(body),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(DESKTOP_SPACE))
+                        .children(actions),
+                ),
+        )
+        .into_any_element()
+}
+
+fn text_line(text: impl Into<SharedString>, ink: Ink) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .h(px(DESKTOP_MENU_ROW_H))
+        .px(px(12.))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_size(px(DESKTOP_BODY))
+        .text_color(rgb(ink.on_surface))
+        .child(text.into())
+        .into_any_element()
+}
+
+/// 12px tracked label on surface-container, with an outline-variant divider.
+fn section_head(label: &str, ink: Ink) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .w_full()
+        .h(px(DESKTOP_MENU_ROW_H))
+        .px(px(12.))
+        .bg(rgb(ink.container))
+        .border_b_1()
+        .border_color(rgb(ink.outline))
+        .child(tracked_label(label, ink))
+        .into_any_element()
+}
+
+/// Letter-spacing for section labels. GPUI text has no tracking field, so each
+/// glyph is its own run with a 1px gap.
+fn tracked_label(label: &str, ink: Ink) -> AnyElement {
+    let glyphs = label.chars().map(|ch| {
+        div()
+            .text_size(px(DESKTOP_LABEL))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(ink.variant))
+            .child(ch.to_string())
+            .into_any_element()
+    });
+    div()
+        .flex()
+        .items_center()
+        .gap(px(1.))
+        .children(glyphs)
+        .into_any_element()
+}
+
+fn support(text: impl Into<SharedString>, ink: Ink) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .h(px(DESKTOP_MENU_ROW_H))
+        .px(px(12.))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_size(px(DESKTOP_BODY))
+        .text_color(rgb(ink.variant))
+        .child(text.into())
+        .into_any_element()
+}
+
+fn mono_line(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<SharedString>,
+    ink: Ink,
+    hot: bool,
+) -> AnyElement {
+    let fg = if hot { ink.on_selected } else { ink.on_surface };
+    let mut row = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(22.))
+        .px(px(12.))
+        .font_family("Consolas")
+        .whitespace_nowrap()
+        .text_size(px(crate::gpui_layout::DESKTOP_CODE))
+        .text_color(rgb(fg))
+        .child(text.into());
+    if hot {
+        row = row.bg(rgb(ink.selected));
+    }
+    row.into_any_element()
+}
+
+fn scroll(id: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .h_full()
+        .w_full()
+        .overflow_y_scroll()
+        .children(rows)
+        .into_any_element()
+}
+
+fn push_lines(rows: &mut Vec<AnyElement>, ink: Ink, lines: &[String], empty: &str) {
+    if lines.is_empty() {
+        rows.push(text_line(empty.to_string(), ink));
+        return;
+    }
+    for line in lines {
+        rows.push(text_line(line.clone(), ink));
+    }
+}
+
+fn terminal_screen(session: &GrokTermSession) -> Vec<(String, bool)> {
+    let grid = session.grid();
+    let Ok(grid) = grid.lock() else {
+        return vec![("terminal lock poisoned".into(), false)];
+    };
+    let cols = grid.cols().saturating_sub(1);
+    let cursor = grid.cursor_row;
+    (0..grid.rows())
+        .map(|row| {
+            let mut text = grid.text_in_range((0, row), (cols, row));
+            if text.is_empty() {
+                text.push(' ');
+            }
+            (text, grid.cursor_visible && row == cursor)
+        })
+        .collect()
+}
+
+fn pty_bytes(key: &gpui::Keystroke) -> Option<Vec<u8>> {
+    let mods = key.modifiers;
+    let name = key.key.as_str();
+    if (mods.control || mods.platform) && !mods.alt && name.len() == 1 {
+        let ch = name.as_bytes()[0].to_ascii_uppercase();
+        if ch.is_ascii_uppercase() {
+            let b = ch.wrapping_sub(b'@');
+            if (1..=26).contains(&b) {
+                return Some(vec![b]);
+            }
+        }
+    }
+    match name {
+        "enter" | "return" => Some(vec![b'\r']),
+        "tab" => Some(if mods.shift {
+            b"\x1b[Z".to_vec()
+        } else {
+            vec![b'\t']
+        }),
+        "backspace" => Some(vec![0x7f]),
+        "escape" => Some(vec![0x1b]),
+        "up" => Some(b"\x1b[A".to_vec()),
+        "down" => Some(b"\x1b[B".to_vec()),
+        "right" => Some(b"\x1b[C".to_vec()),
+        "left" => Some(b"\x1b[D".to_vec()),
+        "home" => Some(b"\x1b[H".to_vec()),
+        "end" => Some(b"\x1b[F".to_vec()),
+        "pageup" => Some(b"\x1b[5~".to_vec()),
+        "pagedown" => Some(b"\x1b[6~".to_vec()),
+        "delete" => Some(b"\x1b[3~".to_vec()),
+        _ => key.key_char.as_ref().and_then(|ch| {
+            if mods.control || mods.platform || mods.alt {
+                None
+            } else {
+                Some(ch.as_bytes().to_vec())
+            }
+        }),
+    }
+}
+
+fn dialog_name(dialog: Dialog) -> &'static str {
+    match dialog {
+        Dialog::Goto => "Goto",
+        Dialog::Analyze => "Analyze",
+        Dialog::Launch => "Launch",
+        Dialog::Bookmark => "Bookmark",
+        Dialog::Equate => "Equate",
+        Dialog::Processor => "Processor",
+        Dialog::Decode => "Decode",
+        Dialog::Gpu => "Gpu",
+        Dialog::ApplyType => "ApplyType",
+    }
+}
+
+fn dialog_from(name: &str) -> Option<Dialog> {
+    Some(match name {
+        "Goto" => Dialog::Goto,
+        "Analyze" => Dialog::Analyze,
+        "Launch" => Dialog::Launch,
+        "Bookmark" => Dialog::Bookmark,
+        "Equate" => Dialog::Equate,
+        "Processor" => Dialog::Processor,
+        "Decode" => Dialog::Decode,
+        "Gpu" => Dialog::Gpu,
+        "ApplyType" => Dialog::ApplyType,
+        _ => return None,
+    })
+}
+
+fn workspace_from(name: &str) -> Workspace {
+    match name {
+        "Reverse" => Workspace::Reverse,
+        "Defend" => Workspace::Defend,
+        "Debug" => Workspace::Debug,
+        "Agent" => Workspace::Agent,
+        "Search" => Workspace::Search,
+        "Settings" => Workspace::Settings,
+        "Specialty" => Workspace::Specialty,
+        _ => Workspace::Project,
+    }
+}
+
+fn last_search_name(kind: LastSearch) -> &'static str {
+    match kind {
+        LastSearch::Memory => "memory",
+        LastSearch::Text => "text",
+        LastSearch::Scalars => "scalars",
+        LastSearch::Insn => "insn",
+    }
+}
+
+fn last_search_from(name: &str) -> Option<LastSearch> {
+    Some(match name {
+        "memory" => LastSearch::Memory,
+        "text" => LastSearch::Text,
+        "scalars" => LastSearch::Scalars,
+        "insn" => LastSearch::Insn,
+        _ => return None,
+    })
+}
+
+fn pack_rgb(c: [u8; 3]) -> u32 {
+    ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32)
+}
+
+fn mix_rgb(base: [u8; 3], tint: [u8; 3], t: f32) -> [u8; 3] {
+    let ch = |i: usize| (base[i] as f32 + (tint[i] as f32 - base[i] as f32) * t).round() as u8;
+    [ch(0), ch(1), ch(2)]
+}
+
+fn display_hex(text: &str) -> String {
+    if text.is_empty() {
+        "____".into()
+    } else {
+        format!("0x{text}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::menu::COMMANDS;
+    use crate::gpui_click::{perform, ClickState};
+
+    #[test]
+    fn every_palette_command_and_shell_button_has_real_handler() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/tiny_x64.pe");
+        assert!(COMMANDS.len() >= 100);
+        for (id, _label, _group) in COMMANDS {
+            let mut empty = ClickState::default();
+            perform(id, &mut empty);
+            assert!(
+                !empty.status.is_empty() && empty.status != *id,
+                "Palette command {id} echoed raw ID on empty state: {:?}",
+                empty.status
+            );
+            let mut loaded = ClickState::default();
+            loaded.picked = Some(fixture.clone());
+            perform("file.load", &mut loaded);
+            loaded.picked = None;
+            perform(id, &mut loaded);
+            assert!(
+                !loaded.status.is_empty() && loaded.status != *id,
+                "Palette command {id} echoed raw ID on loaded program: {:?}",
+                loaded.status
+            );
+        }
+
+        // Settings gear items, rail buttons, Start buttons, Defend/Debug/Agent/Pane controls
+        let shell_ids = [
+            "start-open",
+            "start-create",
+            "start-appearance",
+            "chrome.palette",
+            "chrome.gear",
+            "gear-appearance",
+            "gear-plugins",
+            "gear-layouts",
+            "gear-preferences",
+            "gear-help",
+            "gear-about",
+            "gear-exit",
+            "rail-Reverse",
+            "rail-Defend",
+            "rail-Debug",
+            "rail-Project",
+            "rail-Agent",
+            "decompile",
+            "grok-start",
+            "grok-stop",
+            "grok-restart",
+            "grok-install",
+            "grok-rescan",
+            "grok-probe",
+            "console.clear",
+            "ips-on",
+            "ips-off",
+            "aq-toggle",
+            "aq-confirm",
+            "aq-cancel",
+            "quarantine-none",
+            "tray-allow",
+            "tray-always",
+            "tray-quarantine",
+            "refresh-conns",
+            "refresh-ifaces",
+            "cap-start",
+            "cap-stop",
+            "cap-flows",
+            "net.capture.detect",
+            "net.capture.pivots",
+            "refresh-alerts",
+            "net.rules.install_mini",
+            "check-rules",
+            "dig-use-program",
+            "dig-host",
+            "dig-pid",
+            "dig-compile",
+            "dig-exec",
+            "net.dig.open_listing",
+            "net.decompile_target",
+            "net.inspect_target",
+            "net.conn.decompile",
+            "net.conn.decompile_peer",
+            "net.conn.dig",
+            "net.conn.attach",
+            "conn-query",
+            "conn-iface",
+            "conn-listen",
+            "conn-clear-filters",
+            "dbg-mode",
+            "dbg-refresh",
+            "dbg-continue",
+            "dbg-pause",
+            "dbg-detach",
+            "dbg-into",
+            "dbg-over",
+            "dbg-out",
+            "dbg-read",
+            "dbg-bp",
+            "dbg-watch",
+            "dbg-reg",
+            "dbg-console",
+            "dbg.modules.refresh",
+            "dbg.regions.refresh",
+            "dbg.threads.refresh",
+            "dbg.registers.refresh",
+            "dbg.stack.refresh",
+            "dbg.bp.refresh",
+            "dbg.watch.refresh_all",
+            "dbg.console.clear",
+            "window.providers",
+            "window.dock.project",
+            "window.dock.program",
+            "window.dock.symbol",
+            "window.dock.console",
+            "window.center.overview",
+            "window.center.listing",
+            "window.center.decompiler",
+            "window.center.datatypes",
+            "window.debugger",
+            "window.network",
+            "window.plugins",
+            "window.layouts",
+            "bookmarks.add",
+            "bookmarks.delete",
+            "reverse.auto_analyze",
+            "reverse.reanalyze",
+            "reverse.open_and_analyze",
+            "reverse.open_file",
+            "reverse.tab.functions",
+            "reverse.tab.strings",
+            "reverse.tab.imports",
+            "reverse.tab.sections",
+            "reverse.nav_filter",
+            "reverse.nav_filter_clear",
+            "reverse.extract_strings",
+            "decompile.full",
+            "decompile.quick",
+            "decompile.gpu",
+            "decompile.refresh",
+            "reverse.ctx.decompile",
+            "reverse.ctx.decompile_full",
+            "reverse.ctx.graph",
+            "reverse.ctx.xrefs",
+            "reverse.ctx.rename",
+            "reverse.ctx.bookmark",
+            "reverse.ctx.copy_va",
+            "reverse.ctx.copy_insn",
+        ];
+        for id in shell_ids {
+            let mut st = ClickState::default();
+            perform(id, &mut st);
+            assert!(
+                !st.status.is_empty() && st.status != id,
+                "Shell button {id} echoed raw ID: {:?}",
+                st.status
+            );
+        }
+    }
+}

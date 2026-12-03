@@ -1,5 +1,11 @@
 //! Native socket → owner attribution via OS APIs.
 
+mod join;
+
+pub use join::{
+    alert_block_peer, owner_for_flow, owner_from_conn, owners_for_frames, parse_hostport,
+};
+
 use ghidrust_net_schema::{Confidence, ConnectionView, Owner};
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +70,23 @@ pub fn list_connections(filter: &ConnFilter) -> Result<Vec<ConnectionView>, Attr
     }
 }
 
+/// Snapshot of PID -> executable filename (e.g. `chrome.exe`, `svchost.exe`, `System`).
+/// Works even for elevated/protected processes where `OpenProcess` is denied.
+pub fn process_names_snapshot() -> std::collections::HashMap<u32, String> {
+    #[cfg(windows)]
+    {
+        win::process_names_snapshot()
+    }
+    #[cfg(all(not(windows), target_os = "linux"))]
+    {
+        linux::process_names_snapshot()
+    }
+    #[cfg(all(not(windows), not(target_os = "linux")))]
+    {
+        std::collections::HashMap::new()
+    }
+}
+
 /// Owner summary for a PID.
 pub fn owner_for_pid(pid: u32) -> Result<Owner, AttrError> {
     #[cfg(windows)]
@@ -90,11 +113,15 @@ fn apply_filter(rows: Vec<ConnectionView>, filter: &ConnFilter) -> Vec<Connectio
                     return false;
                 }
             }
-            if let Some(proto) = &filter.proto {
-                if !r.proto.eq_ignore_ascii_case(proto) {
-                    return false;
-                }
+        if filter.proto.is_some() {
+            let want = filter.proto.as_deref().unwrap_or("");
+            if !r.proto.eq_ignore_ascii_case(want)
+                && !(want.eq_ignore_ascii_case("tcp") && r.proto.eq_ignore_ascii_case("tcp6"))
+                && !(want.eq_ignore_ascii_case("udp") && r.proto.eq_ignore_ascii_case("udp6"))
+            {
+                return false;
             }
+        }
             if filter.listening_only && !r.state.eq_ignore_ascii_case("listen") {
                 return false;
             }
@@ -116,8 +143,9 @@ fn apply_filter(rows: Vec<ConnectionView>, filter: &ConnFilter) -> Vec<Connectio
 #[cfg(windows)]
 mod win {
     use super::*;
+    use std::collections::HashMap;
     use std::mem::{size_of, zeroed};
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, Ipv6Addr};
     use std::ptr;
 
     type DWORD = u32;
@@ -130,6 +158,22 @@ mod win {
     const UDP_TABLE_OWNER_PID: u32 = 1;
     const ERROR_INSUFFICIENT_BUFFER: DWORD = 122;
     const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
+    const TH32CS_SNAPPROCESS: DWORD = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: HANDLE = -1;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
 
     #[repr(C)]
     struct MibTcpRowOwnerPid {
@@ -148,6 +192,18 @@ mod win {
     }
 
     #[repr(C)]
+    struct MibTcp6RowOwnerPid {
+        local_addr: [u8; 16],
+        local_scope_id: DWORD,
+        local_port: DWORD,
+        remote_addr: [u8; 16],
+        remote_scope_id: DWORD,
+        remote_port: DWORD,
+        state: DWORD,
+        owning_pid: DWORD,
+    }
+
+    #[repr(C)]
     struct MibUdpRowOwnerPid {
         local_addr: DWORD,
         local_port: DWORD,
@@ -158,6 +214,14 @@ mod win {
     struct MibUdpTableOwnerPid {
         num_entries: DWORD,
         table: [MibUdpRowOwnerPid; 1],
+    }
+
+    #[repr(C)]
+    struct MibUdp6RowOwnerPid {
+        local_addr: [u8; 16],
+        local_scope_id: DWORD,
+        local_port: DWORD,
+        owning_pid: DWORD,
     }
 
     #[link(name = "iphlpapi")]
@@ -191,6 +255,41 @@ mod win {
             size: *mut DWORD,
         ) -> i32;
         fn GetLastError() -> DWORD;
+        fn CreateToolhelp32Snapshot(flags: DWORD, pid: DWORD) -> HANDLE;
+        fn Process32FirstW(snapshot: HANDLE, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: HANDLE, entry: *mut ProcessEntry32W) -> i32;
+    }
+
+    pub fn process_names_snapshot() -> HashMap<u32, String> {
+        let mut out = HashMap::new();
+        out.insert(0, "System Idle Process".into());
+        out.insert(4, "System".into());
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == 0 || snap == INVALID_HANDLE_VALUE {
+                return out;
+            }
+            let mut pe: ProcessEntry32W = zeroed();
+            pe.dw_size = size_of::<ProcessEntry32W>() as u32;
+            if Process32FirstW(snap, &mut pe) != 0 {
+                loop {
+                    let len = pe
+                        .sz_exe_file
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(pe.sz_exe_file.len());
+                    let name = String::from_utf16_lossy(&pe.sz_exe_file[..len]);
+                    if !name.is_empty() {
+                        out.insert(pe.th32_process_id, name);
+                    }
+                    if Process32NextW(snap, &mut pe) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+        }
+        out
     }
 
     fn ntohs_port(p: DWORD) -> u16 {
@@ -203,6 +302,11 @@ mod win {
         // 127.0.0.1. `Ipv4Addr::from(u32)` expects host order (0x7f00_0001), so
         // using it directly yields 1.0.0.127. Take native memory bytes instead.
         Ipv4Addr::from(addr.to_ne_bytes()).to_string()
+    }
+
+    fn ipv6_hostport(addr: [u8; 16], port: DWORD) -> String {
+        let ip = Ipv6Addr::from(addr);
+        format!("[{ip}]:{}", ntohs_port(port))
     }
 
     fn tcp_state(s: DWORD) -> &'static str {
@@ -245,6 +349,16 @@ mod win {
         }
     }
 
+    fn cached_image(
+        cache: &mut HashMap<u32, (Option<String>, Confidence)>,
+        pid: u32,
+    ) -> (Option<String>, Confidence) {
+        cache
+            .entry(pid)
+            .or_insert_with(|| image_path_for_pid(pid))
+            .clone()
+    }
+
     pub fn owner_for_pid(pid: u32) -> Result<Owner, AttrError> {
         let (image_path, image_confidence) = image_path_for_pid(pid);
         Ok(Owner {
@@ -256,9 +370,12 @@ mod win {
     }
 
     pub fn list_connections(filter: &ConnFilter) -> Result<Vec<ConnectionView>, AttrError> {
+        let mut cache = HashMap::new();
         let mut rows = Vec::new();
-        rows.extend(tcp_rows()?);
-        rows.extend(udp_rows()?);
+        rows.extend(tcp_rows(&mut cache)?);
+        rows.extend(tcp6_rows(&mut cache));
+        rows.extend(udp_rows(&mut cache)?);
+        rows.extend(udp6_rows(&mut cache));
         // Prefer established outbound first (stable sort key).
         rows.sort_by_key(|r| {
             let est = if r.state == "established" { 0 } else { 1 };
@@ -268,7 +385,9 @@ mod win {
         Ok(super::apply_filter(rows, filter))
     }
 
-    fn tcp_rows() -> Result<Vec<ConnectionView>, AttrError> {
+    fn tcp_rows(
+        cache: &mut HashMap<u32, (Option<String>, Confidence)>,
+    ) -> Result<Vec<ConnectionView>, AttrError> {
         unsafe {
             let mut size: DWORD = 0;
             let st = GetExtendedTcpTable(
@@ -301,7 +420,7 @@ mod win {
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
                 let row = &*(base.add(i * row_size) as *const MibTcpRowOwnerPid);
-                let (image_path, image_confidence) = image_path_for_pid(row.owning_pid);
+                let (image_path, image_confidence) = cached_image(cache, row.owning_pid);
                 let local = format!(
                     "{}:{}",
                     ipv4_string(row.local_addr),
@@ -323,13 +442,65 @@ mod win {
                     image_confidence,
                 });
             }
-            let _ = AF_INET6; // reserved for later v6 table
-            let _ = zeroed::<u8>();
             Ok(out)
         }
     }
 
-    fn udp_rows() -> Result<Vec<ConnectionView>, AttrError> {
+    fn tcp6_rows(
+        cache: &mut HashMap<u32, (Option<String>, Confidence)>,
+    ) -> Vec<ConnectionView> {
+        unsafe {
+            let mut size: DWORD = 0;
+            let st = GetExtendedTcpTable(
+                ptr::null_mut(),
+                &mut size,
+                1,
+                AF_INET6,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            );
+            if (st != ERROR_INSUFFICIENT_BUFFER && st != 0) || size < size_of::<DWORD>() as DWORD {
+                return Vec::new();
+            }
+            let mut buf = vec![0u8; size as usize];
+            let st = GetExtendedTcpTable(
+                buf.as_mut_ptr(),
+                &mut size,
+                1,
+                AF_INET6,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            );
+            if st != 0 {
+                return Vec::new();
+            }
+            let n = *(buf.as_ptr() as *const DWORD) as usize;
+            let row_size = size_of::<MibTcp6RowOwnerPid>();
+            let max_rows = (buf.len().saturating_sub(size_of::<DWORD>())) / row_size;
+            let count = n.min(max_rows);
+            let base = buf.as_ptr().add(size_of::<DWORD>());
+            let mut out = Vec::with_capacity(count);
+            for i in 0..count {
+                let row = &*(base.add(i * row_size) as *const MibTcp6RowOwnerPid);
+                let (image_path, image_confidence) = cached_image(cache, row.owning_pid);
+                out.push(ConnectionView {
+                    proto: "tcp6".into(),
+                    local: ipv6_hostport(row.local_addr, row.local_port),
+                    remote: ipv6_hostport(row.remote_addr, row.remote_port),
+                    state: tcp_state(row.state).into(),
+                    pid: row.owning_pid,
+                    pid_confidence: Confidence::Exact,
+                    image_path,
+                    image_confidence,
+                });
+            }
+            out
+        }
+    }
+
+    fn udp_rows(
+        cache: &mut HashMap<u32, (Option<String>, Confidence)>,
+    ) -> Result<Vec<ConnectionView>, AttrError> {
         unsafe {
             let mut size: DWORD = 0;
             let st = GetExtendedUdpTable(
@@ -362,7 +533,7 @@ mod win {
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
                 let row = &*(base.add(i * row_size) as *const MibUdpRowOwnerPid);
-                let (image_path, image_confidence) = image_path_for_pid(row.owning_pid);
+                let (image_path, image_confidence) = cached_image(cache, row.owning_pid);
                 let local = format!(
                     "{}:{}",
                     ipv4_string(row.local_addr),
@@ -380,6 +551,58 @@ mod win {
                 });
             }
             Ok(out)
+        }
+    }
+
+    fn udp6_rows(
+        cache: &mut HashMap<u32, (Option<String>, Confidence)>,
+    ) -> Vec<ConnectionView> {
+        unsafe {
+            let mut size: DWORD = 0;
+            let st = GetExtendedUdpTable(
+                ptr::null_mut(),
+                &mut size,
+                1,
+                AF_INET6,
+                UDP_TABLE_OWNER_PID,
+                0,
+            );
+            if (st != ERROR_INSUFFICIENT_BUFFER && st != 0) || size < size_of::<DWORD>() as DWORD {
+                return Vec::new();
+            }
+            let mut buf = vec![0u8; size as usize];
+            let st = GetExtendedUdpTable(
+                buf.as_mut_ptr(),
+                &mut size,
+                1,
+                AF_INET6,
+                UDP_TABLE_OWNER_PID,
+                0,
+            );
+            if st != 0 {
+                return Vec::new();
+            }
+            let n = *(buf.as_ptr() as *const DWORD) as usize;
+            let row_size = size_of::<MibUdp6RowOwnerPid>();
+            let max_rows = (buf.len().saturating_sub(size_of::<DWORD>())) / row_size;
+            let count = n.min(max_rows);
+            let base = buf.as_ptr().add(size_of::<DWORD>());
+            let mut out = Vec::with_capacity(count);
+            for i in 0..count {
+                let row = &*(base.add(i * row_size) as *const MibUdp6RowOwnerPid);
+                let (image_path, image_confidence) = cached_image(cache, row.owning_pid);
+                out.push(ConnectionView {
+                    proto: "udp6".into(),
+                    local: ipv6_hostport(row.local_addr, row.local_port),
+                    remote: "*:*".into(),
+                    state: "udp".into(),
+                    pid: row.owning_pid,
+                    pid_confidence: Confidence::Exact,
+                    image_path,
+                    image_confidence,
+                });
+            }
+            out
         }
     }
 
@@ -403,6 +626,25 @@ mod linux {
     use super::*;
     use std::fs;
     use std::net::Ipv4Addr;
+
+    pub fn process_names_snapshot() -> std::collections::HashMap<u32, String> {
+        let mut out = std::collections::HashMap::new();
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return out;
+        };
+        for ent in entries.flatten() {
+            let Some(pid) = ent.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            if let Ok(comm) = fs::read_to_string(ent.path().join("comm")) {
+                let name = comm.trim().to_string();
+                if !name.is_empty() {
+                    out.insert(pid, name);
+                }
+            }
+        }
+        out
+    }
 
     pub fn owner_for_pid(pid: u32) -> Result<Owner, AttrError> {
         let link = format!("/proc/{pid}/exe");
@@ -531,6 +773,19 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::thread;
     use std::time::Duration;
+
+    #[test]
+    fn process_names_snapshot_includes_self_and_system() {
+        let names = process_names_snapshot();
+        if cfg!(windows) {
+            let self_pid = std::process::id();
+            assert!(
+                names.contains_key(&self_pid),
+                "expected self pid {self_pid} in Toolhelp32 snapshot"
+            );
+            assert_eq!(names.get(&4).map(String::as_str), Some("System"));
+        }
+    }
 
     #[test]
     fn self_tcp_connection_visible() {

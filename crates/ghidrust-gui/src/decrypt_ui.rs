@@ -1,7 +1,10 @@
 //! Decrypt / crypto-result pane helpers for egui.
+//!
+//! Fills, strokes, and widget chrome come from the egui visuals `apply_spec`
+//! already installed. `muted` is the caller's on-surface variant, not a second accent.
 
-use crate::layout_tokens::FieldWidth;
-use eframe::egui::{self, Color32, Ui};
+use crate::layout_tokens::{card_frame, chip_frame, FieldWidth};
+use eframe::egui::{self, Color32, Frame, Margin, Ui};
 use ghidrust_core::{
     bake, extract_iocs, magic, suggest_recipe_for_hint, BakeOp, CryptConstantHit,
     CryptoCapabilityHit, ObfuscatedStringHit, Program, ThemeDensity,
@@ -320,6 +323,99 @@ impl DecryptPaneState {
     }
 }
 
+fn density() -> &'static ThemeDensity {
+    &ThemeDensity::FIB_DESKTOP
+}
+
+fn surface_frame(ui: &Ui, d: &ThemeDensity) -> Frame {
+    let corner = ui.visuals().widgets.noninteractive.corner_radius;
+    card_frame(ui, d)
+        .corner_radius(corner)
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(ui.visuals().window_stroke)
+}
+
+fn inset_frame(ui: &Ui, d: &ThemeDensity) -> Frame {
+    let corner = ui.visuals().widgets.noninteractive.corner_radius;
+    chip_frame(ui, d)
+        .corner_radius(corner)
+        .inner_margin(Margin::same(d.space_sm as i8))
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(ui.visuals().window_stroke)
+}
+
+fn table_frame(ui: &Ui, d: &ThemeDensity) -> Frame {
+    let corner = ui.visuals().widgets.noninteractive.corner_radius;
+    card_frame(ui, d)
+        .corner_radius(corner)
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(ui.visuals().window_stroke)
+}
+
+fn caption(ui: &mut Ui, text: &str, muted: Color32) {
+    ui.label(egui::RichText::new(text).small().color(muted));
+}
+
+fn cmd(ui: &mut Ui, id: &str, label: &str) -> egui::Response {
+    ui.push_id(id, |ui| ui.button(label)).inner
+}
+
+fn cmd_small(ui: &mut Ui, id: &str, label: &str) -> egui::Response {
+    ui.push_id(id, |ui| ui.small_button(label)).inner
+}
+
+fn cmd_enabled(ui: &mut Ui, id: &str, enabled: bool, label: &str) -> egui::Response {
+    ui.push_id(id, |ui| ui.add_enabled(enabled, egui::Button::new(label)))
+        .inner
+}
+
+fn row_button(ui: &mut Ui, id: &str, row: usize, va: u64, label: &str) -> egui::Response {
+    ui.push_id((id, row, va), |ui| ui.button(label)).inner
+}
+
+fn row_small(ui: &mut Ui, id: &str, row: usize, va: u64, label: &str) -> egui::Response {
+    ui.push_id((id, row, va), |ui| ui.small_button(label)).inner
+}
+
+fn field_px(width: FieldWidth) -> f32 {
+    width.px(density())
+}
+
+fn line_edit(ui: &mut Ui, text: &mut String, width: FieldWidth) {
+    ui.add(egui::TextEdit::singleline(text).desired_width(field_px(width)));
+}
+
+fn hex_edit(ui: &mut Ui, text: &mut String, width: FieldWidth) {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .desired_width(field_px(width))
+            .font(egui::TextStyle::Monospace),
+    );
+}
+
+fn mono_block(ui: &mut Ui, text: &mut String, rows: usize) {
+    let code_bg = ui.visuals().code_bg_color;
+    ui.add(
+        egui::TextEdit::multiline(text)
+            .desired_width(f32::INFINITY)
+            .desired_rows(rows)
+            .font(egui::TextStyle::Monospace)
+            .background_color(code_bg),
+    );
+}
+
+fn pane_heading(ui: &mut Ui, title: &str, subtitle: &str, muted: Color32) {
+    ui.heading(title);
+    caption(ui, subtitle, muted);
+    ui.add_space(density().space_sm);
+}
+
+fn show_surface(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let d = density();
+    surface_frame(ui, d).show(ui, body);
+    ui.add_space(d.space_sm);
+}
+
 pub fn ui_crypto_constants(
     ui: &mut Ui,
     muted: Color32,
@@ -327,41 +423,54 @@ pub fn ui_crypto_constants(
     mut on_goto: impl FnMut(u64),
     mut on_decrypt: impl FnMut(u64, &str),
 ) {
-    ui.heading("Crypto Constants");
-    ui.small(egui::RichText::new("Find Crypt analyzer hits").color(muted));
+    let d = density();
+    pane_heading(ui, "Crypto Constants", "Find Crypt analyzer hits", muted);
     ui.separator();
     if hits.is_empty() {
-        ui.weak("No hits — run Find Crypt analyzer.");
+        inset_frame(ui, d).show(ui, |ui| {
+            ui.weak("No hits — run Find Crypt analyzer.");
+        });
         return;
     }
-    egui::ScrollArea::vertical()
-        .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-        .show(ui, |ui| {
-            egui::Grid::new("crypt_const_grid")
-                .num_columns(4)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong("Address");
-                    ui.strong("Algorithm");
-                    ui.strong("Constant");
-                    ui.strong("");
-                    ui.end_row();
-                    for h in hits {
-                        if ui
-                            .link(egui::RichText::new(format!("{:#x}", h.va)).monospace())
-                            .clicked()
-                        {
-                            on_goto(h.va);
-                        }
-                        ui.monospace(&h.algorithm);
-                        ui.label(&h.constant);
-                        if ui.button("Decrypt nearby…").clicked() {
-                            on_decrypt(h.va, &h.algorithm);
-                        }
+    table_frame(ui, d).show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(d.scroll_md)
+            .show(ui, |ui| {
+                egui::Grid::new("crypt_const_grid")
+                    .num_columns(4)
+                    .spacing(egui::vec2(d.space_lg, d.space_sm))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Address");
+                        ui.strong("Algorithm");
+                        ui.strong("Constant");
+                        ui.strong("");
                         ui.end_row();
-                    }
-                });
-        });
+                        for (row, h) in hits.iter().enumerate() {
+                            if ui
+                                .link(egui::RichText::new(format!("{:#x}", h.va)).monospace())
+                                .clicked()
+                            {
+                                on_goto(h.va);
+                            }
+                            ui.monospace(&h.algorithm);
+                            ui.label(&h.constant);
+                            if row_button(
+                                ui,
+                                "decrypt.constants.nearby",
+                                row,
+                                h.va,
+                                "Decrypt nearby…",
+                            )
+                            .clicked()
+                            {
+                                on_decrypt(h.va, &h.algorithm);
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+    });
 }
 
 pub fn ui_recovered_strings(
@@ -372,50 +481,76 @@ pub fn ui_recovered_strings(
     mut on_bake: impl FnMut(u64),
     mut on_decoder: impl FnMut(u64),
 ) {
-    ui.heading("Recovered Strings");
-    ui.small(egui::RichText::new("Obfuscated Strings analyzer").color(muted));
+    let d = density();
+    pane_heading(
+        ui,
+        "Recovered Strings",
+        "Obfuscated Strings analyzer",
+        muted,
+    );
     ui.separator();
     if hits.is_empty() {
-        ui.weak("No hits — run Obfuscated Strings analyzer.");
+        inset_frame(ui, d).show(ui, |ui| {
+            ui.weak("No hits — run Obfuscated Strings analyzer.");
+        });
         return;
     }
-    egui::ScrollArea::vertical()
-        .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-        .show(ui, |ui| {
-            egui::Grid::new("recovered_str_grid")
-                .num_columns(5)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong("Address");
-                    ui.strong("Kind");
-                    ui.strong("String");
-                    ui.strong("");
-                    ui.strong("");
-                    ui.end_row();
-                    for h in hits {
-                        if ui
-                            .link(egui::RichText::new(format!("{:#x}", h.va)).monospace())
-                            .clicked()
-                        {
-                            on_goto(h.va);
-                        }
-                        ui.label(format!("{:?}", h.kind));
-                        let val: String = h.value.chars().take(80).collect();
-                        ui.monospace(val);
-                        if ui.small_button("Bake remnant…").clicked() {
-                            on_bake(h.va);
-                        }
-                        if let Some(decoder_va) = h.decoder_va {
-                            if ui.small_button("Decoder").clicked() {
-                                on_decoder(decoder_va);
-                            }
-                        } else {
-                            ui.label("");
-                        }
+    table_frame(ui, d).show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(d.scroll_md)
+            .show(ui, |ui| {
+                egui::Grid::new("recovered_str_grid")
+                    .num_columns(5)
+                    .spacing(egui::vec2(d.space_lg, d.space_sm))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Address");
+                        ui.strong("Kind");
+                        ui.strong("String");
+                        ui.strong("");
+                        ui.strong("");
                         ui.end_row();
-                    }
-                });
-        });
+                        for (row, h) in hits.iter().enumerate() {
+                            if ui
+                                .link(egui::RichText::new(format!("{:#x}", h.va)).monospace())
+                                .clicked()
+                            {
+                                on_goto(h.va);
+                            }
+                            ui.label(format!("{:?}", h.kind));
+                            let val: String = h.value.chars().take(80).collect();
+                            ui.monospace(val);
+                            if row_small(
+                                ui,
+                                "decrypt.strings.bake_remnant",
+                                row,
+                                h.va,
+                                "Bake remnant…",
+                            )
+                            .clicked()
+                            {
+                                on_bake(h.va);
+                            }
+                            if let Some(decoder_va) = h.decoder_va {
+                                if row_small(
+                                    ui,
+                                    "decrypt.strings.decoder",
+                                    row,
+                                    decoder_va,
+                                    "Decoder",
+                                )
+                                .clicked()
+                                {
+                                    on_decoder(decoder_va);
+                                }
+                            } else {
+                                ui.label("");
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+    });
 }
 
 pub fn ui_crypto_capabilities(
@@ -425,50 +560,68 @@ pub fn ui_crypto_capabilities(
     mut on_goto: impl FnMut(u64),
     mut on_decrypt: impl FnMut(u64, String),
 ) {
-    ui.heading("Crypto Capabilities");
-    ui.small(egui::RichText::new("Crypto Capabilities analyzer").color(muted));
+    let d = density();
+    pane_heading(
+        ui,
+        "Crypto Capabilities",
+        "Crypto Capabilities analyzer",
+        muted,
+    );
     ui.separator();
     if hits.is_empty() {
-        ui.weak("No hits — run Crypto Capabilities analyzer.");
+        inset_frame(ui, d).show(ui, |ui| {
+            ui.weak("No hits — run Crypto Capabilities analyzer.");
+        });
         return;
     }
-    egui::ScrollArea::vertical()
-        .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-        .show(ui, |ui| {
-            egui::Grid::new("crypto_cap_grid")
-                .num_columns(4)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong("VA");
-                    ui.strong("Tag");
-                    ui.strong("Capability");
-                    ui.strong("");
-                    ui.end_row();
-                    for h in hits {
-                        let va_s = h
-                            .function_va
-                            .map(|v| format!("{v:#x}"))
-                            .unwrap_or_else(|| "-".into());
-                        if let Some(va) = h.function_va {
-                            if ui.link(egui::RichText::new(va_s).monospace()).clicked() {
-                                on_goto(va);
-                            }
-                        } else {
-                            ui.monospace(va_s);
-                        }
-                        ui.label(&h.tag);
-                        ui.label(format!("{} ({})", h.capability, h.evidence));
-                        if let Some(va) = h.function_va {
-                            if ui.small_button("Decrypt at function…").clicked() {
-                                on_decrypt(va, h.capability.clone());
-                            }
-                        } else {
-                            ui.label("");
-                        }
+    table_frame(ui, d).show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(d.scroll_md)
+            .show(ui, |ui| {
+                egui::Grid::new("crypto_cap_grid")
+                    .num_columns(4)
+                    .spacing(egui::vec2(d.space_lg, d.space_sm))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("VA");
+                        ui.strong("Tag");
+                        ui.strong("Capability");
+                        ui.strong("");
                         ui.end_row();
-                    }
-                });
-        });
+                        for (row, h) in hits.iter().enumerate() {
+                            let va_s = h
+                                .function_va
+                                .map(|v| format!("{v:#x}"))
+                                .unwrap_or_else(|| "-".into());
+                            if let Some(va) = h.function_va {
+                                if ui.link(egui::RichText::new(va_s).monospace()).clicked() {
+                                    on_goto(va);
+                                }
+                            } else {
+                                ui.monospace(va_s);
+                            }
+                            ui.label(&h.tag);
+                            ui.label(format!("{} ({})", h.capability, h.evidence));
+                            if let Some(va) = h.function_va {
+                                if row_small(
+                                    ui,
+                                    "decrypt.caps.at_function",
+                                    row,
+                                    va,
+                                    "Decrypt at function…",
+                                )
+                                .clicked()
+                                {
+                                    on_decrypt(va, h.capability.clone());
+                                }
+                            } else {
+                                ui.label("");
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+    });
 }
 
 const PRESETS: &[(&str, &str)] = &[
@@ -502,6 +655,24 @@ fn preset_label(preset: &str) -> &'static str {
         .unwrap_or("Magic")
 }
 
+fn decrypt_tabs(ui: &mut Ui, state: &mut DecryptPaneState) {
+    let d = density();
+    inset_frame(ui, d).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (id, tab) in [
+                ("decrypt.tab.bake", DecryptTab::Bake),
+                ("decrypt.tab.constants", DecryptTab::Constants),
+                ("decrypt.tab.strings", DecryptTab::Strings),
+                ("decrypt.tab.capabilities", DecryptTab::Capabilities),
+            ] {
+                ui.push_id(id, |ui| {
+                    ui.selectable_value(&mut state.tab, tab, tab.label());
+                });
+            }
+        });
+    });
+}
+
 pub fn ui_decrypt_window(
     ui: &mut Ui,
     muted: Color32,
@@ -510,21 +681,15 @@ pub fn ui_decrypt_window(
     strings: &[ObfuscatedStringHit],
     capabilities: &[CryptoCapabilityHit],
 ) -> Option<DecryptPaneAction> {
-    ui.heading("Decrypt");
-    ui.small(
-        egui::RichText::new("Bake input and crypto discovery results in one window.").color(muted),
+    let d = density();
+    pane_heading(
+        ui,
+        "Decrypt",
+        "Bake input and crypto discovery results in one window.",
+        muted,
     );
-    ui.separator();
-    ui.horizontal_wrapped(|ui| {
-        for tab in [
-            DecryptTab::Bake,
-            DecryptTab::Constants,
-            DecryptTab::Strings,
-            DecryptTab::Capabilities,
-        ] {
-            ui.selectable_value(&mut state.tab, tab, tab.label());
-        }
-    });
+    decrypt_tabs(ui, state);
+    ui.add_space(d.space_sm);
     ui.separator();
 
     match state.tab {
@@ -579,166 +744,179 @@ fn ui_bake_tab(
     state: &mut DecryptPaneState,
 ) -> Option<DecryptPaneAction> {
     let mut action = None;
-    ui.small(egui::RichText::new("Select input, choose an operation, then Bake.").color(muted));
-    ui.separator();
-    if let Some(hint) = &state.algo_hint {
-        ui.label(format!("Hint: {hint}"));
-        if hint.to_ascii_uppercase().contains("AES") && ui.button("Apply AES-CBC").clicked() {
-            state.bake_preset("aes_cbc");
-        }
-        if ui.button("Bake from hint").clicked() {
-            state.bake_preset("hint");
-        }
-    }
-    if let Some(va) = state.source_va {
-        ui.small(format!("Source VA: {va:#x}"));
-    }
-    ui.small(format!("Input source: {}", state.input_source));
-    ui.horizontal(|ui| {
-        ui.label("VA:");
-        ui.add(egui::TextEdit::singleline(&mut state.va_input).desired_width(FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP)));
-        ui.label("Length:");
-        ui.add(egui::DragValue::new(&mut state.va_len).range(1..=0x10000));
-        if ui.button("Load VA").clicked() {
-            let raw = state.va_input.trim().trim_start_matches("0x");
-            match u64::from_str_radix(raw, 16) {
-                Ok(va) => {
-                    action = Some(DecryptPaneAction::LoadVa {
-                        va,
-                        len: state.va_len,
-                    })
-                }
-                Err(_) => state.message = "VA must be hexadecimal, e.g. 401000".into(),
+    caption(ui, "Select input, choose an operation, then Bake.", muted);
+    ui.add_space(density().space_sm);
+
+    show_surface(ui, |ui| {
+        if let Some(hint) = &state.algo_hint {
+            ui.label(format!("Hint: {hint}"));
+            if hint.to_ascii_uppercase().contains("AES")
+                && cmd(ui, "decrypt.hint.apply_aes", "Apply AES-CBC").clicked()
+            {
+                state.bake_preset("aes_cbc");
+            }
+            if cmd(ui, "decrypt.hint.bake", "Bake from hint").clicked() {
+                state.bake_preset("hint");
             }
         }
-    });
-    ui.horizontal(|ui| {
-        ui.label("File:");
-        ui.add(egui::TextEdit::singleline(&mut state.file_path).desired_width(FieldWidth::Wide.px(&ThemeDensity::FIB_DESKTOP)));
-        if ui.button("Load file").clicked() {
-            match std::fs::read(&state.file_path) {
-                Ok(bytes) => {
-                    state.load_bytes(None, &bytes, None);
-                    state.input_source = format!("File: {}", state.file_path);
+        if let Some(va) = state.source_va {
+            caption(ui, &format!("Source VA: {va:#x}"), muted);
+        }
+        caption(ui, &format!("Input source: {}", state.input_source), muted);
+        ui.horizontal(|ui| {
+            ui.label("VA:");
+            hex_edit(ui, &mut state.va_input, FieldWidth::Compact);
+            ui.label("Length:");
+            ui.add(egui::DragValue::new(&mut state.va_len).range(1..=0x10000));
+            if cmd(ui, "decrypt.bake.load_va", "Load VA").clicked() {
+                let raw = state.va_input.trim().trim_start_matches("0x");
+                match u64::from_str_radix(raw, 16) {
+                    Ok(va) => {
+                        action = Some(DecryptPaneAction::LoadVa {
+                            va,
+                            len: state.va_len,
+                        })
+                    }
+                    Err(_) => state.message = "VA must be hexadecimal, e.g. 401000".into(),
                 }
-                Err(e) => state.message = format!("file read failed: {e}"),
             }
-        }
-    });
-    ui.label("Input (hex by default; text operations accept pasted text):");
-    ui.add(
-        egui::TextEdit::multiline(&mut state.input_hex)
-            .desired_width(f32::INFINITY)
-            .desired_rows(4)
-            .font(egui::TextStyle::Monospace),
-    );
-    ui.horizontal(|ui| {
-        ui.label("Key hex:");
-        ui.add(egui::TextEdit::singleline(&mut state.key_hex).desired_width(FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP)));
-        ui.label("IV hex:");
-        ui.add(egui::TextEdit::singleline(&mut state.iv_hex).desired_width(FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP)));
-    });
-    ui.horizontal(|ui| {
-        ui.label("Mode:");
-        egui::ComboBox::from_id_salt("decrypt_mode")
-            .selected_text(&state.mode)
-            .show_ui(ui, |ui| {
-                for mode in ["cbc", "ecb", "ctr", "cfb", "ofb", "gcm"] {
-                    ui.selectable_value(&mut state.mode, mode.into(), mode);
+        });
+        ui.horizontal(|ui| {
+            ui.label("File:");
+            line_edit(ui, &mut state.file_path, FieldWidth::Wide);
+            if cmd(ui, "decrypt.bake.load_file", "Load file").clicked() {
+                match std::fs::read(&state.file_path) {
+                    Ok(bytes) => {
+                        state.load_bytes(None, &bytes, None);
+                        state.input_source = format!("File: {}", state.file_path);
+                    }
+                    Err(e) => state.message = format!("file read failed: {e}"),
                 }
-            });
-        ui.label("Nonce:");
-        ui.add(egui::TextEdit::singleline(&mut state.nonce_hex).desired_width(FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP)));
-        ui.label("Counter:");
-        ui.add(egui::TextEdit::singleline(&mut state.counter).desired_width(FieldWidth::Micro.px(&ThemeDensity::FIB_DESKTOP)));
-    });
-    ui.horizontal(|ui| {
-        ui.label("Operation:");
-        egui::ComboBox::from_id_salt("decrypt_preset")
-            .selected_text(preset_label(&state.selected_preset))
-            .show_ui(ui, |ui| {
-                for (preset, label) in PRESETS {
-                    ui.selectable_value(&mut state.selected_preset, (*preset).into(), *label);
-                }
-            });
-        if ui.button("Bake operation").clicked() {
-            let preset = state.selected_preset.clone();
-            state.bake_preset(&preset);
-        }
-        if ui.button("Bake from hint").clicked() {
-            state.bake_preset("hint");
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("Magic crib:");
-        ui.add(egui::TextEdit::singleline(&mut state.crib).desired_width(FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP)));
-        if ui.button("Magic").clicked() {
-            state.bake_preset("magic");
-        }
-        for (label, preset) in [
-            ("XOR brute", "xor_brute"),
-            ("Base64", "from_b64"),
-            ("Gunzip", "gunzip"),
-        ] {
-            if ui.small_button(label).clicked() {
-                state.bake_preset(preset);
             }
-        }
+        });
+        ui.label("Input (hex by default; text operations accept pasted text):");
+        mono_block(ui, &mut state.input_hex, 4);
     });
-    ui.horizontal(|ui| {
-        let can_apply = state.source_va.is_some() && !state.output.is_empty();
-        if ui
-            .add_enabled(can_apply, egui::Button::new("Apply as comment"))
+
+    show_surface(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Key hex:");
+            hex_edit(ui, &mut state.key_hex, FieldWidth::Compact);
+            ui.label("IV hex:");
+            hex_edit(ui, &mut state.iv_hex, FieldWidth::Compact);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Mode:");
+            egui::ComboBox::from_id_salt("decrypt_mode")
+                .selected_text(&state.mode)
+                .show_ui(ui, |ui| {
+                    for mode in ["cbc", "ecb", "ctr", "cfb", "ofb", "gcm"] {
+                        ui.selectable_value(&mut state.mode, mode.into(), mode);
+                    }
+                });
+            ui.label("Nonce:");
+            hex_edit(ui, &mut state.nonce_hex, FieldWidth::Compact);
+            ui.label("Counter:");
+            hex_edit(ui, &mut state.counter, FieldWidth::Micro);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Operation:");
+            egui::ComboBox::from_id_salt("decrypt_preset")
+                .selected_text(preset_label(&state.selected_preset))
+                .show_ui(ui, |ui| {
+                    for (preset, label) in PRESETS {
+                        ui.selectable_value(&mut state.selected_preset, (*preset).into(), *label);
+                    }
+                });
+            if cmd(ui, "decrypt.bake.operation", "Bake operation").clicked() {
+                let preset = state.selected_preset.clone();
+                state.bake_preset(&preset);
+            }
+            if cmd(ui, "decrypt.bake.from_hint", "Bake from hint").clicked() {
+                state.bake_preset("hint");
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Magic crib:");
+            line_edit(ui, &mut state.crib, FieldWidth::Compact);
+            if cmd(ui, "decrypt.bake.magic", "Magic").clicked() {
+                state.bake_preset("magic");
+            }
+            for (id, label, preset) in [
+                ("decrypt.bake.xor_brute", "XOR brute", "xor_brute"),
+                ("decrypt.bake.base64", "Base64", "from_b64"),
+                ("decrypt.bake.gunzip", "Gunzip", "gunzip"),
+            ] {
+                if cmd_small(ui, id, label).clicked() {
+                    state.bake_preset(preset);
+                }
+            }
+        });
+    });
+
+    show_surface(ui, |ui| {
+        ui.horizontal(|ui| {
+            let can_apply = state.source_va.is_some() && !state.output.is_empty();
+            if cmd_enabled(
+                ui,
+                "decrypt.bake.apply_comment",
+                can_apply,
+                "Apply as comment",
+            )
             .on_hover_text("Write bake output as an EOL comment at the source VA")
             .clicked()
-        {
-            if let Some(va) = state.source_va {
-                let text: String = state.output.chars().take(200).collect();
-                action = Some(DecryptPaneAction::ApplyComment {
-                    va,
-                    text: format!("decrypted: {text}"),
-                });
+            {
+                if let Some(va) = state.source_va {
+                    let text: String = state.output.chars().take(200).collect();
+                    action = Some(DecryptPaneAction::ApplyComment {
+                        va,
+                        text: format!("decrypted: {text}"),
+                    });
+                }
             }
-        }
-        if ui
-            .add_enabled(can_apply, egui::Button::new("Apply as bookmark"))
+            if cmd_enabled(
+                ui,
+                "decrypt.bake.apply_bookmark",
+                can_apply,
+                "Apply as bookmark",
+            )
             .clicked()
-        {
-            if let Some(va) = state.source_va {
-                action = Some(DecryptPaneAction::ApplyBookmark {
-                    va,
-                    text: state.output.chars().take(120).collect(),
-                });
+            {
+                if let Some(va) = state.source_va {
+                    action = Some(DecryptPaneAction::ApplyBookmark {
+                        va,
+                        text: state.output.chars().take(120).collect(),
+                    });
+                }
             }
-        }
-        if ui.button("Extract IOCs").clicked() {
-            let iocs = extract_iocs(&state.output_bytes);
-            state.message = if iocs.is_empty() {
-                "No IOCs found in Bake output.".into()
-            } else {
-                format!("IOCs: {}", iocs.join(", "))
-            };
-        }
-        if ui
-            .add_enabled(can_apply, egui::Button::new("Send to Listing"))
+            if cmd(ui, "decrypt.bake.extract_iocs", "Extract IOCs").clicked() {
+                let iocs = extract_iocs(&state.output_bytes);
+                state.message = if iocs.is_empty() {
+                    "No IOCs found in Bake output.".into()
+                } else {
+                    format!("IOCs: {}", iocs.join(", "))
+                };
+            }
+            if cmd_enabled(
+                ui,
+                "decrypt.bake.send_listing",
+                can_apply,
+                "Send to Listing",
+            )
             .on_hover_text("Focuses the input VA; output is not written as code.")
             .clicked()
-        {
-            if let Some(va) = state.source_va {
-                action = Some(DecryptPaneAction::SendToListing { va });
+            {
+                if let Some(va) = state.source_va {
+                    action = Some(DecryptPaneAction::SendToListing { va });
+                }
             }
+        });
+        if !state.message.is_empty() {
+            ui.small(&state.message);
         }
+        ui.label("Output:");
+        mono_block(ui, &mut state.output, 6);
     });
-    if !state.message.is_empty() {
-        ui.small(&state.message);
-    }
-    ui.label("Output:");
-    ui.add(
-        egui::TextEdit::multiline(&mut state.output)
-            .desired_width(f32::INFINITY)
-            .desired_rows(6)
-            .font(egui::TextStyle::Monospace),
-    );
     action
 }
 

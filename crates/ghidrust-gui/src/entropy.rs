@@ -106,6 +106,8 @@ pub fn render_entropy_strip(
     let avail = ui.available_width();
     let strip_h = 24.0f32;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail, strip_h), Sense::click());
+    let corner = ui.visuals().widgets.noninteractive.corner_radius;
+    let frame = ui.visuals().widgets.inactive.bg_stroke;
     let painter = ui.painter();
     let per = (avail / samples.len() as f32).max(1.0);
     for (i, s) in samples.iter().enumerate() {
@@ -129,9 +131,9 @@ pub fn render_entropy_strip(
     }
     painter.rect(
         rect,
-        0.0,
+        corner,
         Color32::TRANSPARENT,
-        Stroke::new(1.0, muted),
+        frame,
         StrokeKind::Middle,
     );
 
@@ -151,12 +153,15 @@ pub fn render_overview_strip(
     focused_va: Option<u64>,
     primary: Color32,
 ) -> Option<u64> {
+    let _ = muted;
     if samples.is_empty() {
         return None;
     }
     let avail = ui.available_width();
     let strip_h = 16.0f32;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail, strip_h), Sense::click());
+    let corner = ui.visuals().widgets.noninteractive.corner_radius;
+    let frame = ui.visuals().widgets.inactive.bg_stroke;
     let painter = ui.painter();
     let per = (avail / samples.len() as f32).max(1.0);
     for (i, s) in samples.iter().enumerate() {
@@ -179,9 +184,9 @@ pub fn render_overview_strip(
     }
     painter.rect(
         rect,
-        0.0,
+        corner,
         Color32::TRANSPARENT,
-        Stroke::new(1.0, muted),
+        frame,
         StrokeKind::Middle,
     );
     if let Some(pos) = resp.interact_pointer_pos() {

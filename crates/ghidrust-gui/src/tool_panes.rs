@@ -5,24 +5,68 @@
 //! so it works standalone — a project/program does not have to be open,
 //! though IL2CPP Methods / ICalls prefer the currently-loaded `Program`
 //! when the user hasn't pointed at a separate binary.
+//!
+//! Frames read egui visuals compiled by `apply_spec` (Quiet by default).
+//! Field widths stay on the shared Fibonacci density pack.
 
-use crate::layout_tokens::FieldWidth;
-use ghidrust_core::ThemeDensity;
+use crate::layout_tokens::{card_frame, chip_frame, FieldWidth};
 use eframe::egui::{self, Color32, RichText, Ui};
+use ghidrust_core::ThemeDensity;
 use ghidrust_core::{
     artifact_get, artifact_query, list_artifacts, ArtifactEnvelope, ArtifactMeta, PeInventory,
     PeInventoryEntry, Program, ResolveResult, TreeEntry, TreeListOpts, TreeListResult,
 };
 use ghidrust_il2cpp::{
     binary::{correlate, MethodMap, MethodMapEntry},
-    find_resolve_stubs, stub_matches_filter, touch_map, ResolveStub, TouchMapReport,
+    find_resolve_stubs,
     icall::{filter_entries, resolve_icalls_path, ICallEntry, ICallResolveReport},
     metadata::Il2CppMetadata,
+    stub_matches_filter, touch_map, ResolveStub, TouchMapReport,
 };
 use ghidrust_unity_inventory::UnityInventory;
 
+fn fib_density() -> ThemeDensity {
+    ThemeDensity::FIB_DESKTOP
+}
+
+/// Surface card. Fill is `faint_bg_color`; stroke is `window_stroke`
+/// (both compiled by `apply_spec`).
+fn show_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let fill = ui.visuals().faint_bg_color;
+    let stroke = ui.visuals().window_stroke;
+    card_frame(ui, &fib_density())
+        .fill(fill)
+        .stroke(stroke)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            add_contents(ui);
+        });
+}
+
+/// Header card: pane title plus the real backend name.
+fn show_header(ui: &mut Ui, title: &str, backend: &str, muted: Color32) {
+    show_card(ui, |ui| {
+        ui.heading(title);
+        ui.small(RichText::new(backend).color(muted));
+    });
+}
+
+/// Inset for result rows and honest empty states. Fill is the code surface.
+fn show_well(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let fill = ui.visuals().code_bg_color;
+    let stroke = ui.visuals().window_stroke;
+    chip_frame(ui, &fib_density())
+        .fill(fill)
+        .stroke(stroke)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            add_contents(ui);
+        });
+}
+
 fn err_label(ui: &mut Ui, err: &str) {
-    ui.colored_label(Color32::from_rgb(0xE5, 0x39, 0x35), err);
+    let color = ui.visuals().error_fg_color;
+    ui.colored_label(color, err);
 }
 
 /// Aggregate session state for every §13 tool pane + the GPU Decompile dialog.
@@ -52,14 +96,12 @@ pub struct Il2cppMetaState {
 }
 
 pub fn ui_il2cpp_metadata(ui: &mut Ui, s: &mut Il2cppMetaState, muted: Color32) {
-    ui.heading("IL2CPP Metadata");
-    ui.small(
-        RichText::new(
-            "ghidrust-il2cpp::metadata · hand-rolled global-metadata.dat parser (v27/v29/v31)",
-        )
-        .color(muted),
+    show_header(
+        ui,
+        "IL2CPP Metadata",
+        "ghidrust-il2cpp::metadata · hand-rolled global-metadata.dat parser (v27/v29/v31)",
+        muted,
     );
-    ui.separator();
     ui.horizontal(|ui| {
         ui.label("Path:");
         ui.add(
@@ -93,7 +135,11 @@ pub fn ui_il2cpp_metadata(ui: &mut Ui, s: &mut Il2cppMetaState, muted: Color32) 
         err_label(ui, e);
     }
     let Some(meta) = &s.loaded else {
-        ui.weak("Load a global-metadata.dat to inspect types / methods / images / string heap.");
+        show_well(ui, |ui| {
+            ui.weak(
+                "Load a global-metadata.dat to inspect types / methods / images / string heap.",
+            );
+        });
         return;
     };
     ui.small(format!(
@@ -115,20 +161,22 @@ pub fn ui_il2cpp_metadata(ui: &mut Ui, s: &mut Il2cppMetaState, muted: Color32) 
             );
             let rows = meta.filter_types(&s.type_filter);
             ui.small(format!("{} / {} types", rows.len(), meta.types.len()));
-            egui::ScrollArea::vertical()
-                .id_salt("il2cpp_types_scroll")
-                .max_height(ThemeDensity::FIB_DESKTOP.scroll_sm)
-                .show(ui, |ui| {
-                    for t in rows.iter().take(2000) {
-                        ui.monospace(format!(
-                            "tok={:#x}  methods[{}..+{}]  {}",
-                            t.token,
-                            t.method_start,
-                            t.method_count,
-                            t.full_name()
-                        ));
-                    }
-                });
+            show_well(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("il2cpp_types_scroll")
+                    .max_height(ThemeDensity::FIB_DESKTOP.scroll_sm)
+                    .show(ui, |ui| {
+                        for t in rows.iter().take(2000) {
+                            ui.monospace(format!(
+                                "tok={:#x}  methods[{}..+{}]  {}",
+                                t.token,
+                                t.method_start,
+                                t.method_count,
+                                t.full_name()
+                            ));
+                        }
+                    });
+            });
         });
     egui::CollapsingHeader::new(format!("Methods ({})", meta.methods.len()))
         .default_open(false)
@@ -140,30 +188,34 @@ pub fn ui_il2cpp_metadata(ui: &mut Ui, s: &mut Il2cppMetaState, muted: Color32) 
             );
             let rows = meta.filter_methods(&s.method_filter);
             ui.small(format!("{} / {} methods", rows.len(), meta.methods.len()));
-            egui::ScrollArea::vertical()
-                .id_salt("il2cpp_methods_scroll_meta")
-                .max_height(ThemeDensity::FIB_DESKTOP.scroll_sm)
-                .show(ui, |ui| {
-                    for m in rows.iter().take(2000) {
-                        ui.monospace(format!(
-                            "idx={} tok={:#x} params={}  {}",
-                            m.index,
-                            m.token,
-                            m.parameter_count,
-                            meta.method_full_name(m)
-                        ));
-                    }
-                });
+            show_well(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("il2cpp_methods_scroll_meta")
+                    .max_height(ThemeDensity::FIB_DESKTOP.scroll_sm)
+                    .show(ui, |ui| {
+                        for m in rows.iter().take(2000) {
+                            ui.monospace(format!(
+                                "idx={} tok={:#x} params={}  {}",
+                                m.index,
+                                m.token,
+                                m.parameter_count,
+                                meta.method_full_name(m)
+                            ));
+                        }
+                    });
+            });
         });
     egui::CollapsingHeader::new(format!("Images ({})", meta.images.len()))
         .default_open(false)
         .show(ui, |ui| {
-            for img in &meta.images {
-                ui.monospace(format!(
-                    "[{}] {}  types[{}..+{}]",
-                    img.index, img.name, img.type_start, img.type_count
-                ));
-            }
+            show_well(ui, |ui| {
+                for img in &meta.images {
+                    ui.monospace(format!(
+                        "[{}] {}  types[{}..+{}]",
+                        img.index, img.name, img.type_start, img.type_count
+                    ));
+                }
+            });
         });
 }
 
@@ -197,14 +249,12 @@ pub fn ui_il2cpp_methods(
     if s.binary_path_input.is_empty() && s.meta_path_input.is_empty() && s.map.is_none() {
         *s = Il2cppMethodsState::new_default();
     }
-    ui.heading("IL2CPP Methods");
-    ui.small(
-        RichText::new(
-            "ghidrust-il2cpp::binary::correlate · metadata method index ↔ CodeRegistration binary VA",
-        )
-        .color(muted),
+    show_header(
+        ui,
+        "IL2CPP Methods",
+        "ghidrust-il2cpp::binary::correlate · metadata method index ↔ CodeRegistration binary VA",
+        muted,
     );
-    ui.separator();
     ui.checkbox(
         &mut s.use_loaded_program,
         "Use currently loaded program as the binary",
@@ -295,7 +345,9 @@ pub fn ui_il2cpp_methods(
         err_label(ui, e);
     }
     let Some(map) = &s.map else {
-        ui.weak("Correlate a binary + global-metadata.dat to see the method map.");
+        show_well(ui, |ui| {
+            ui.weak("Correlate a binary + global-metadata.dat to see the method map.");
+        });
         return;
     };
     let resolved = map.entries.iter().filter(|e| e.va.is_some()).count();
@@ -330,22 +382,24 @@ pub fn ui_il2cpp_methods(
         .collect();
     ui.small(format!("{} / {} entries", rows.len(), map.entries.len()));
     let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-    egui::ScrollArea::vertical()
-        .id_salt("il2cpp_methods_scroll")
-        .auto_shrink([false, false])
-        .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-        .show_rows(ui, row_h, rows.len(), |ui, range| {
-            for i in range {
-                let e = rows[i];
-                let va =
-                    e.va.map(|v| format!("{v:#x}"))
-                        .unwrap_or_else(|| "unresolved".into());
-                ui.monospace(format!(
-                    "idx={} tok={:#x} va={va}  {}",
-                    e.method_index, e.token, e.full_name
-                ));
-            }
-        });
+    show_well(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("il2cpp_methods_scroll")
+            .auto_shrink([false, false])
+            .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
+            .show_rows(ui, row_h, rows.len(), |ui, range| {
+                for i in range {
+                    let e = rows[i];
+                    let va =
+                        e.va.map(|v| format!("{v:#x}"))
+                            .unwrap_or_else(|| "unresolved".into());
+                    ui.monospace(format!(
+                        "idx={} tok={:#x} va={va}  {}",
+                        e.method_index, e.token, e.full_name
+                    ));
+                }
+            });
+    });
 }
 
 // ── IL2CPP ICalls ────────────────────────────────────────────────────────
@@ -377,14 +431,12 @@ pub fn ui_il2cpp_icalls(
     if s.binary_path_input.is_empty() && s.report.is_none() {
         *s = Il2cppIcallsState::new_default();
     }
-    ui.heading("IL2CPP ICalls");
-    ui.small(
-        RichText::new(
-            "ghidrust-il2cpp::icall · parallel name‖fn table pairing (Create Address Tables)",
-        )
-        .color(muted),
+    show_header(
+        ui,
+        "IL2CPP ICalls",
+        "ghidrust-il2cpp::icall · parallel name‖fn table pairing (Create Address Tables)",
+        muted,
     );
-    ui.separator();
     ui.checkbox(
         &mut s.use_loaded_program,
         "Use currently loaded program as the binary",
@@ -438,7 +490,9 @@ pub fn ui_il2cpp_icalls(
         err_label(ui, e);
     }
     let Some(report) = &s.report else {
-        ui.weak("Resolve a Unity engine binary to pair icall name‖fn tables.");
+        show_well(ui, |ui| {
+            ui.weak("Resolve a Unity engine binary to pair icall name‖fn tables.");
+        });
         return;
     };
     ui.small(format!("{} icall table(s)", report.tables.len()));
@@ -453,26 +507,30 @@ pub fn ui_il2cpp_icalls(
     let hits: Vec<(usize, ICallEntry)> = filter_entries(report, &s.filter);
     ui.small(format!("{} matching entries", hits.len()));
     let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-    egui::ScrollArea::vertical()
-        .id_salt("il2cpp_icalls_scroll")
-        .auto_shrink([false, false])
-        .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-        .show_rows(ui, row_h, hits.len(), |ui, range| {
-            for i in range {
-                let (ti, e) = &hits[i];
-                ui.monospace(format!("[table {ti}] fn={:#x}  {}", e.fn_va, e.name));
-            }
-        });
+    show_well(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("il2cpp_icalls_scroll")
+            .auto_shrink([false, false])
+            .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
+            .show_rows(ui, row_h, hits.len(), |ui, range| {
+                for i in range {
+                    let (ti, e) = &hits[i];
+                    ui.monospace(format!("[table {ti}] fn={:#x}  {}", e.fn_va, e.name));
+                }
+            });
+    });
     if !report.tables.is_empty() {
         egui::CollapsingHeader::new("Tables")
             .default_open(false)
             .show(ui, |ui| {
-                for (i, t) in report.tables.iter().enumerate() {
-                    ui.monospace(format!(
-                        "[{i}] name_va={:#x} fn_va={:#x} count={} layout={:?} confidence={:.2}",
-                        t.name_va, t.fn_va, t.count, t.layout, t.confidence
-                    ));
-                }
+                show_well(ui, |ui| {
+                    for (i, t) in report.tables.iter().enumerate() {
+                        ui.monospace(format!(
+                            "[{i}] name_va={:#x} fn_va={:#x} count={} layout={:?} confidence={:.2}",
+                            t.name_va, t.fn_va, t.count, t.layout, t.confidence
+                        ));
+                    }
+                });
             });
     }
 }
@@ -511,14 +569,12 @@ pub fn ui_il2cpp_touch_map(
     if s.meta_path_input.is_empty() && s.report.is_none() && s.filter.is_empty() {
         *s = Il2cppTouchMapState::new_default();
     }
-    ui.heading("IL2CPP Touch Map");
-    ui.small(
-        RichText::new(
-            "ghidrust-il2cpp::touch_map · metadata string-heap → method/type hits (+ optional RVA)",
-        )
-        .color(muted),
+    show_header(
+        ui,
+        "IL2CPP Touch Map",
+        "ghidrust-il2cpp::touch_map · metadata string-heap → method/type hits (+ optional RVA)",
+        muted,
     );
-    ui.separator();
     ui.horizontal(|ui| {
         ui.label("Metadata:");
         ui.add(
@@ -602,7 +658,9 @@ pub fn ui_il2cpp_touch_map(
         err_label(ui, e);
     }
     let Some(report) = &s.report else {
-        ui.weak("Enter a metadata path + filter substring to build the touch map.");
+        show_well(ui, |ui| {
+            ui.weak("Enter a metadata path + filter substring to build the touch map.");
+        });
         return;
     };
     ui.small(format!(
@@ -613,26 +671,27 @@ pub fn ui_il2cpp_touch_map(
         ui.small(RichText::new(n).color(muted).italics());
     }
     let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-    egui::ScrollArea::vertical()
-        .id_salt("il2cpp_touch_map_scroll")
-        .auto_shrink([false, false])
-        .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-        .show_rows(ui, row_h, report.rows.len(), |ui, range| {
-            for i in range {
-                let r = &report.rows[i];
-                let va = r
-                    .va
-                    .map(|v| format!("{v:#x}"))
-                    .unwrap_or_else(|| "—".into());
-                ui.monospace(format!(
-                    "{:?}  conf={:?}  va={va}  {}  {}",
-                    r.kind,
-                    r.confidence,
-                    r.string,
-                    r.full_name.as_deref().unwrap_or("-")
-                ));
-            }
-        });
+    show_well(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("il2cpp_touch_map_scroll")
+            .auto_shrink([false, false])
+            .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
+            .show_rows(ui, row_h, report.rows.len(), |ui, range| {
+                for i in range {
+                    let r = &report.rows[i];
+                    let va =
+                        r.va.map(|v| format!("{v:#x}"))
+                            .unwrap_or_else(|| "—".into());
+                    ui.monospace(format!(
+                        "{:?}  conf={:?}  va={va}  {}  {}",
+                        r.kind,
+                        r.confidence,
+                        r.string,
+                        r.full_name.as_deref().unwrap_or("-")
+                    ));
+                }
+            });
+    });
 }
 
 // ── IL2CPP Stubs ────────────────────────────────────────────────────────
@@ -667,14 +726,12 @@ pub fn ui_il2cpp_stubs(
     program: Option<&Program>,
     muted: Color32,
 ) {
-    ui.heading("IL2CPP Stubs");
-    ui.small(
-        RichText::new(
-            "ghidrust-il2cpp::find_resolve_stubs · lazy resolve thunks (LEA name → call → jmp reg)",
-        )
-        .color(muted),
+    show_header(
+        ui,
+        "IL2CPP Stubs",
+        "ghidrust-il2cpp::find_resolve_stubs · lazy resolve thunks (LEA name → call → jmp reg)",
+        muted,
     );
-    ui.separator();
     ui.checkbox(
         &mut s.use_loaded_program,
         "Use currently loaded program as the binary",
@@ -748,28 +805,32 @@ pub fn ui_il2cpp_stubs(
         err_label(ui, e);
     }
     if !s.scanned {
-        ui.weak("Scan an IL2CPP binary for resolve stubs.");
+        show_well(ui, |ui| {
+            ui.weak("Scan an IL2CPP binary for resolve stubs.");
+        });
         return;
     }
     ui.small(format!("{} stub(s)", s.stubs.len()));
     let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-    egui::ScrollArea::vertical()
-        .id_salt("il2cpp_stubs_scroll")
-        .auto_shrink([false, false])
-        .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-        .show_rows(ui, row_h, s.stubs.len(), |ui, range| {
-            for i in range {
-                let st = &s.stubs[i];
-                ui.monospace(format!(
-                    "{:#x}  {}  slot={}",
-                    st.entry,
-                    st.icall_name.as_deref().unwrap_or("(unnamed)"),
-                    st.slot_va
-                        .map(|v| format!("{v:#x}"))
-                        .unwrap_or_else(|| "—".into())
-                ));
-            }
-        });
+    show_well(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("il2cpp_stubs_scroll")
+            .auto_shrink([false, false])
+            .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
+            .show_rows(ui, row_h, s.stubs.len(), |ui, range| {
+                for i in range {
+                    let st = &s.stubs[i];
+                    ui.monospace(format!(
+                        "{:#x}  {}  slot={}",
+                        st.entry,
+                        st.icall_name.as_deref().unwrap_or("(unnamed)"),
+                        st.slot_va
+                            .map(|v| format!("{v:#x}"))
+                            .unwrap_or_else(|| "—".into())
+                    ));
+                }
+            });
+    });
 }
 
 // ── Unity Inventory ─────────────────────────────────────────────────────
@@ -782,14 +843,12 @@ pub struct UnityInventoryState {
 }
 
 pub fn ui_unity_inventory(ui: &mut Ui, s: &mut UnityInventoryState, muted: Color32) {
-    ui.heading("Unity Inventory");
-    ui.small(
-        RichText::new(
-            "ghidrust-unity-inventory::inventory_path · player dir → assemblies / plugins / XR / metadata",
-        )
-        .color(muted),
+    show_header(
+        ui,
+        "Unity Inventory",
+        "ghidrust-unity-inventory::inventory_path · player dir → assemblies / plugins / XR / metadata",
+        muted,
     );
-    ui.separator();
     ui.horizontal(|ui| {
         ui.label("Game folder:");
         ui.add(
@@ -806,7 +865,10 @@ pub fn ui_unity_inventory(ui: &mut Ui, s: &mut UnityInventoryState, muted: Color
             }
         }
         if ui
-            .add_enabled(!s.root_input.trim().is_empty(), egui::Button::new("Inventory"))
+            .add_enabled(
+                !s.root_input.trim().is_empty(),
+                egui::Button::new("Inventory"),
+            )
             .clicked()
         {
             s.error = None;
@@ -823,7 +885,9 @@ pub fn ui_unity_inventory(ui: &mut Ui, s: &mut UnityInventoryState, muted: Color
         err_label(ui, e);
     }
     let Some(inv) = &s.inventory else {
-        ui.weak("Pick a Unity player folder (exe + *_Data/) to inventory.");
+        show_well(ui, |ui| {
+            ui.weak("Pick a Unity player folder (exe + *_Data/) to inventory.");
+        });
         return;
     };
     ui.small(format!(
@@ -847,23 +911,29 @@ pub fn ui_unity_inventory(ui: &mut Ui, s: &mut UnityInventoryState, muted: Color
     ))
     .default_open(true)
     .show(ui, |ui| {
-        for a in inv.scripting_assemblies.iter().take(200) {
-            ui.monospace(a);
-        }
+        show_well(ui, |ui| {
+            for a in inv.scripting_assemblies.iter().take(200) {
+                ui.monospace(a);
+            }
+        });
     });
     egui::CollapsingHeader::new(format!("Plugins ({})", inv.plugins.len()))
         .default_open(false)
         .show(ui, |ui| {
-            for p in inv.plugins.iter().take(200) {
-                ui.monospace(p);
-            }
+            show_well(ui, |ui| {
+                for p in inv.plugins.iter().take(200) {
+                    ui.monospace(p);
+                }
+            });
         });
     egui::CollapsingHeader::new(format!("Notes ({})", inv.notes.len()))
         .default_open(false)
         .show(ui, |ui| {
-            for n in &inv.notes {
-                ui.small(n);
-            }
+            show_well(ui, |ui| {
+                for n in &inv.notes {
+                    ui.small(n);
+                }
+            });
         });
 }
 
@@ -892,14 +962,12 @@ impl Default for InstallInventoryState {
 }
 
 pub fn ui_install_inventory(ui: &mut Ui, s: &mut InstallInventoryState, muted: Color32) {
-    ui.heading("Install Inventory");
-    ui.small(
-        RichText::new(
-            "ghidrust-core::inventory::inventory_pe_dir · exe/dll/sys/scr + VERSIONINFO catalog",
-        )
-        .color(muted),
+    show_header(
+        ui,
+        "Install Inventory",
+        "ghidrust-core::inventory::inventory_pe_dir · exe/dll/sys/scr + VERSIONINFO catalog",
+        muted,
     );
-    ui.separator();
     ui.horizontal(|ui| {
         ui.label("Folder:");
         ui.add(
@@ -938,7 +1006,9 @@ pub fn ui_install_inventory(ui: &mut Ui, s: &mut InstallInventoryState, muted: C
         err_label(ui, e);
     }
     let Some(inv) = &s.inventory else {
-        ui.weak("Scan a folder to catalog exe/dll/sys/scr files + VERSIONINFO.");
+        show_well(ui, |ui| {
+            ui.weak("Scan a folder to catalog exe/dll/sys/scr files + VERSIONINFO.");
+        });
         return;
     };
     ui.small(format!(
@@ -971,37 +1041,41 @@ pub fn ui_install_inventory(ui: &mut Ui, s: &mut InstallInventoryState, muted: C
         })
         .collect();
     ui.small(format!("{} / {} shown", rows.len(), inv.entries.len()));
-    egui::ScrollArea::vertical()
-        .id_salt("install_inventory_scroll")
-        .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-        .show(ui, |ui| {
-            egui::Grid::new("install_inventory_grid")
-                .num_columns(5)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong("Path");
-                    ui.strong("Size");
-                    ui.strong("Product");
-                    ui.strong("File version");
-                    ui.strong("Company");
-                    ui.end_row();
-                    for e in &rows {
-                        ui.label(&e.path);
-                        ui.monospace(format!("{}", e.size));
-                        ui.label(e.version.product_name.as_deref().unwrap_or("—"));
-                        ui.label(e.version.file_version.as_deref().unwrap_or("—"));
-                        ui.label(e.version.company_name.as_deref().unwrap_or("—"));
+    show_well(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("install_inventory_scroll")
+            .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
+            .show(ui, |ui| {
+                egui::Grid::new("install_inventory_grid")
+                    .num_columns(5)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Path");
+                        ui.strong("Size");
+                        ui.strong("Product");
+                        ui.strong("File version");
+                        ui.strong("Company");
                         ui.end_row();
-                    }
-                });
-        });
+                        for e in &rows {
+                            ui.label(&e.path);
+                            ui.monospace(format!("{}", e.size));
+                            ui.label(e.version.product_name.as_deref().unwrap_or("—"));
+                            ui.label(e.version.file_version.as_deref().unwrap_or("—"));
+                            ui.label(e.version.company_name.as_deref().unwrap_or("—"));
+                            ui.end_row();
+                        }
+                    });
+            });
+    });
     if !inv.notes.is_empty() {
         egui::CollapsingHeader::new(format!("Notes ({})", inv.notes.len()))
             .default_open(false)
             .show(ui, |ui| {
-                for n in &inv.notes {
-                    ui.small(n);
-                }
+                show_well(ui, |ui| {
+                    for n in &inv.notes {
+                        ui.small(n);
+                    }
+                });
             });
     }
 }
@@ -1033,12 +1107,12 @@ impl Default for FileSystemBrowserState {
 }
 
 pub fn ui_file_system_browser(ui: &mut Ui, s: &mut FileSystemBrowserState, muted: Color32) {
-    ui.heading("File System Browser");
-    ui.small(
-        RichText::new("ghidrust-core::tree_index::list_tree · bounded std::fs walk (no walkdir)")
-            .color(muted),
+    show_header(
+        ui,
+        "File System Browser",
+        "ghidrust-core::tree_index::list_tree · bounded std::fs walk (no walkdir)",
+        muted,
     );
-    ui.separator();
     ui.horizontal(|ui| {
         ui.label("Folder:");
         ui.add(
@@ -1113,7 +1187,9 @@ pub fn ui_file_system_browser(ui: &mut Ui, s: &mut FileSystemBrowserState, muted
         err_label(ui, e);
     }
     let Some(res) = &s.result else {
-        ui.weak("List a folder to browse its files/directories (bounded depth + entry cap).");
+        show_well(ui, |ui| {
+            ui.weak("List a folder to browse its files/directories (bounded depth + entry cap).");
+        });
         return;
     };
     ui.small(format!(
@@ -1139,23 +1215,25 @@ pub fn ui_file_system_browser(ui: &mut Ui, s: &mut FileSystemBrowserState, muted
         .collect();
     ui.small(format!("{} / {} shown", rows.len(), res.entries.len()));
     let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-    egui::ScrollArea::vertical()
-        .id_salt("fs_browser_scroll")
-        .auto_shrink([false, false])
-        .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-        .show_rows(ui, row_h, rows.len(), |ui, range| {
-            for i in range {
-                let e = rows[i];
-                let kind = if e.is_dir { "DIR " } else { "FILE" };
-                let size = e.size.map(|n| format!("{n}")).unwrap_or_else(|| "-".into());
-                let err = e
-                    .error
-                    .as_deref()
-                    .map(|x| format!("  [{x}]"))
-                    .unwrap_or_default();
-                ui.monospace(format!("{kind}  {size:>10}  {}{err}", e.path));
-            }
-        });
+    show_well(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("fs_browser_scroll")
+            .auto_shrink([false, false])
+            .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
+            .show_rows(ui, row_h, rows.len(), |ui, range| {
+                for i in range {
+                    let e = rows[i];
+                    let kind = if e.is_dir { "DIR " } else { "FILE" };
+                    let size = e.size.map(|n| format!("{n}")).unwrap_or_else(|| "-".into());
+                    let err = e
+                        .error
+                        .as_deref()
+                        .map(|x| format!("  [{x}]"))
+                        .unwrap_or_default();
+                    ui.monospace(format!("{kind}  {size:>10}  {}{err}", e.path));
+                }
+            });
+    });
 }
 
 // ── Analysis Artifacts ───────────────────────────────────────────────────
@@ -1188,12 +1266,12 @@ impl Default for AnalysisArtifactsState {
 }
 
 pub fn ui_analysis_artifacts(ui: &mut Ui, s: &mut AnalysisArtifactsState, muted: Color32) {
-    ui.heading("Analysis Artifacts");
-    ui.small(
-        RichText::new("ghidrust-core::artifacts · spilled MCP/CLI result catalog + paged preview")
-            .color(muted),
+    show_header(
+        ui,
+        "Analysis Artifacts",
+        "ghidrust-core::artifacts · spilled MCP/CLI result catalog + paged preview",
+        muted,
     );
-    ui.separator();
     if !s.loaded_once {
         s.loaded_once = true;
         refresh_artifacts(s);
@@ -1214,25 +1292,28 @@ pub fn ui_analysis_artifacts(ui: &mut Ui, s: &mut AnalysisArtifactsState, muted:
         err_label(ui, e);
     }
     if s.artifacts.is_empty() {
-        ui.weak("No spilled artifacts yet — large MCP/CLI results spill here.");
+        show_well(ui, |ui| {
+            ui.weak("No spilled artifacts yet — large MCP/CLI results spill here.");
+        });
         return;
     }
     ui.columns(2, |cols| {
         cols[0].strong(format!("Artifacts ({})", s.artifacts.len()));
-        cols[0].separator();
         let mut clicked: Option<String> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("artifacts_left_scroll")
-            .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-            .show(&mut cols[0], |ui| {
-                for a in &s.artifacts {
-                    let sel = s.selected_id.as_deref() == Some(a.id.as_str());
-                    let label = format!("{}  ({} entries)", a.kind, a.entry_count);
-                    if ui.selectable_label(sel, label).clicked() {
-                        clicked = Some(a.id.clone());
+        show_well(&mut cols[0], |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("artifacts_left_scroll")
+                .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
+                .show(ui, |ui| {
+                    for a in &s.artifacts {
+                        let sel = s.selected_id.as_deref() == Some(a.id.as_str());
+                        let label = format!("{}  ({} entries)", a.kind, a.entry_count);
+                        if ui.selectable_label(sel, label).clicked() {
+                            clicked = Some(a.id.clone());
+                        }
                     }
-                }
-            });
+                });
+        });
         if let Some(id) = clicked {
             s.selected_id = Some(id);
             s.offset = 0;
@@ -1241,12 +1322,14 @@ pub fn ui_analysis_artifacts(ui: &mut Ui, s: &mut AnalysisArtifactsState, muted:
         }
 
         cols[1].strong("Preview");
-        cols[1].separator();
         let mut open_full = false;
         let mut clear_full = false;
         cols[1].horizontal(|ui| {
             if ui
-                .add_enabled(s.selected_id.is_some(), egui::Button::new("Open (artifact_get)"))
+                .add_enabled(
+                    s.selected_id.is_some(),
+                    egui::Button::new("Open (artifact_get)"),
+                )
                 .on_hover_text("Load full artifact JSON via ghidrust_core::artifact_get")
                 .clicked()
             {
@@ -1263,26 +1346,30 @@ pub fn ui_analysis_artifacts(ui: &mut Ui, s: &mut AnalysisArtifactsState, muted:
             s.full_json = None;
         }
         if let Some(full) = &mut s.full_json {
-            cols[1].small(
-                RichText::new("Full content (artifact_get)")
-                    .color(muted)
-                    .italics(),
-            );
-            egui::ScrollArea::vertical()
-                .id_salt("artifacts_full_scroll")
-                .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-                .show(&mut cols[1], |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(full)
-                            .code_editor()
-                            .desired_rows(18)
-                            .desired_width(f32::INFINITY),
-                    );
-                });
+            show_well(&mut cols[1], |ui| {
+                ui.small(
+                    RichText::new("Full content (artifact_get)")
+                        .color(muted)
+                        .italics(),
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("artifacts_full_scroll")
+                    .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(full)
+                                .code_editor()
+                                .desired_rows(18)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+            });
             return;
         }
         let Some(env) = &s.preview else {
-            cols[1].weak("Select an artifact on the left to preview, or Open for full content.");
+            show_well(&mut cols[1], |ui| {
+                ui.weak("Select an artifact on the left to preview, or Open for full content.");
+            });
             return;
         };
         cols[1].small(format!(
@@ -1318,17 +1405,19 @@ pub fn ui_analysis_artifacts(ui: &mut Ui, s: &mut AnalysisArtifactsState, muted:
                 load_preview(s);
             }
         }
-        egui::ScrollArea::vertical()
-            .id_salt("artifacts_right_scroll")
-            .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
-            .show(&mut cols[1], |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut pretty)
-                        .code_editor()
-                        .desired_rows(16)
-                        .desired_width(f32::INFINITY),
-                );
-            });
+        show_well(&mut cols[1], |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("artifacts_right_scroll")
+                .max_height(ThemeDensity::FIB_DESKTOP.scroll_md)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut pretty)
+                            .code_editor()
+                            .desired_rows(16)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+        });
     });
 }
 
@@ -1363,9 +1452,7 @@ fn load_full(s: &mut AnalysisArtifactsState) {
     s.error = None;
     match artifact_get(&id) {
         Ok(v) => {
-            s.full_json = Some(
-                serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
-            );
+            s.full_json = Some(serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()));
         }
         Err(e) => {
             s.full_json = None;
@@ -1412,25 +1499,27 @@ pub fn ui_gpu_decompile_dialog_header(
     s: &mut GpuDecompileDialogState,
     muted: Color32,
 ) {
-    ui.small(
-        RichText::new(
-            "ghidrust_decomp::gpu_decompile_to_file · GPU pipeline with automatic CPU multipass fallback",
-        )
-        .color(muted),
-    );
-    ui.horizontal(|ui| {
-        ui.label("Address:");
-        ui.add(
-            egui::TextEdit::singleline(&mut s.addr_input)
-                .desired_width(FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP))
-                .hint_text("0x140001000 (blank = entry)"),
+    show_card(ui, |ui| {
+        ui.small(
+            RichText::new(
+                "ghidrust_decomp::gpu_decompile_to_file · GPU pipeline with automatic CPU multipass fallback",
+            )
+            .color(muted),
         );
-        ui.label("Max bytes:");
-        ui.add(
-            egui::TextEdit::singleline(&mut s.max_bytes_input)
-                .desired_width(FieldWidth::Narrow.px(&ThemeDensity::FIB_DESKTOP))
-                .hint_text("256"),
-        );
+        ui.horizontal(|ui| {
+            ui.label("Address:");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.addr_input)
+                    .desired_width(FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP))
+                    .hint_text("0x140001000 (blank = entry)"),
+            );
+            ui.label("Max bytes:");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.max_bytes_input)
+                    .desired_width(FieldWidth::Narrow.px(&ThemeDensity::FIB_DESKTOP))
+                    .hint_text("256"),
+            );
+        });
     });
 }
 
@@ -1440,40 +1529,47 @@ pub fn ui_gpu_decompile_dialog_result(ui: &mut Ui, s: &GpuDecompileDialogState, 
         err_label(ui, e);
     }
     if let Some(r) = &s.resolve {
-        ui.separator();
-        ui.small(format!(
-            "resolve_status={:?} requested={:#x} resolved_entry={} ambiguous={}",
-            r.resolve_status,
-            r.requested_addr,
-            r.resolved_entry
-                .map(|e| format!("{e:#x}"))
-                .unwrap_or_else(|| "—".into()),
-            r.ambiguous,
-        ));
-        if let Some(reason) = &r.reason {
-            ui.small(RichText::new(reason).color(muted).italics());
-        }
+        show_well(ui, |ui| {
+            ui.small(format!(
+                "resolve_status={:?} requested={:#x} resolved_entry={} ambiguous={}",
+                r.resolve_status,
+                r.requested_addr,
+                r.resolved_entry
+                    .map(|e| format!("{e:#x}"))
+                    .unwrap_or_else(|| "—".into()),
+                r.ambiguous,
+            ));
+            if let Some(reason) = &r.reason {
+                ui.small(RichText::new(reason).color(muted).italics());
+            }
+        });
     }
     if let Some(sum) = &s.summary {
-        ui.separator();
-        ui.monospace(format!("backend={}  device={}", sum.backend, sum.device));
-        ui.monospace(format!(
-            "{} @ {:#x} · total={:.2}ms device={:.2}ms upload={:.2}ms download={:.2}ms",
-            sum.name, sum.entry, sum.ms, sum.device_ms, sum.pcie_upload_ms, sum.pcie_download_ms
-        ));
-        ui.monospace(format!(
-            "mid_pipeline_host_reads={} ir_count={} block_count={} dump_bytes={}",
-            sum.mid_pipeline_host_reads, sum.ir_count, sum.block_count, sum.dump_bytes
-        ));
-        ui.small(format!("dump: {}", sum.dump_path));
-        egui::CollapsingHeader::new("Pseudo-C preview")
-            .default_open(true)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(ThemeDensity::FIB_DESKTOP.scroll_sm)
-                    .show(ui, |ui| {
-                        ui.monospace(&sum.pseudo_c_preview);
-                    });
-            });
+        show_well(ui, |ui| {
+            ui.monospace(format!("backend={}  device={}", sum.backend, sum.device));
+            ui.monospace(format!(
+                "{} @ {:#x} · total={:.2}ms device={:.2}ms upload={:.2}ms download={:.2}ms",
+                sum.name,
+                sum.entry,
+                sum.ms,
+                sum.device_ms,
+                sum.pcie_upload_ms,
+                sum.pcie_download_ms
+            ));
+            ui.monospace(format!(
+                "mid_pipeline_host_reads={} ir_count={} block_count={} dump_bytes={}",
+                sum.mid_pipeline_host_reads, sum.ir_count, sum.block_count, sum.dump_bytes
+            ));
+            ui.small(format!("dump: {}", sum.dump_path));
+            egui::CollapsingHeader::new("Pseudo-C preview")
+                .default_open(true)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(ThemeDensity::FIB_DESKTOP.scroll_sm)
+                        .show(ui, |ui| {
+                            ui.monospace(&sum.pseudo_c_preview);
+                        });
+                });
+        });
     }
 }

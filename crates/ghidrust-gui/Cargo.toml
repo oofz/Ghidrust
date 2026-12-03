@@ -4,10 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Ghidrust egui CodeBrowser-lite UI"
+default-run = "ghidrust-gpui"
 
 [[bin]]
 name = "ghidrust-gui"
 path = "src/main.rs"
+
+[[bin]]
+name = "ghidrust-gpui"
+path = "src/gpui_main.rs"
+required-features = ["gpui-shell"]
+
+[features]
+default = ["gpui-shell"]
+gpui-shell = ["dep:gpui"]
 
 [dependencies]
 ghidrust-core = { workspace = true, features = ["gpu"] }
@@ -32,8 +42,12 @@ ghidrust-net-detect = { workspace = true }
 ghidrust-net-rules = { workspace = true }
 ghidrust-net-parse = { workspace = true }
 ghidrust-net-correlate = { workspace = true }
+ghidrust-net-enforce = { workspace = true }
 eframe = { version = "0.31", default-features = true }
 egui = "0.31"
+# Default feature so `cargo run -p ghidrust-gui` starts `ghidrust-gpui`.
+# `cargo build -p ghidrust-gui --bin ghidrust-gui` still builds the egui shell.
+gpui = { version = "0.2.2", optional = true }
 # Decode bundled splash / window logo (`assets/ghidrust.png`).
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Pin: egui 0.31 ↔ egui_dock 0.16 (do not bump egui just for newer egui_dock).

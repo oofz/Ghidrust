@@ -24,6 +24,29 @@ pub fn show_terminal(
     request_focus: bool,
     sticky_keys: bool,
 ) -> bool {
+    // Quiet-theme chrome only. Cell bytes and key encoding stay in the grid / PTY path.
+    let pad = ui.spacing().item_spacing.y;
+    let fill = ui.visuals().code_bg_color;
+    let stroke = ui.visuals().window_stroke;
+    let radius = ui.visuals().window_corner_radius;
+    let frame = egui::Frame::NONE
+        .inner_margin(egui::Margin::same(pad as i8))
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(radius);
+    frame
+        .show(ui, |ui| {
+            show_terminal_cells(ui, session, request_focus, sticky_keys)
+        })
+        .inner
+}
+
+fn show_terminal_cells(
+    ui: &mut Ui,
+    session: &mut GrokTermSession,
+    request_focus: bool,
+    sticky_keys: bool,
+) -> bool {
     let font = FontId::monospace(FONT_SIZE);
     let galley = ui.fonts(|f| f.layout_no_wrap("W".into(), font.clone(), Color32::WHITE));
     // Integer cell metrics — fractional sizes drift vs ConPTY cols/rows.
@@ -58,7 +81,11 @@ pub fn show_terminal(
     handle_pointer(ui, &response, session, origin, cell_w, cell_h, cols, rows);
 
     if session.copied_flash_visible(ui.ctx()) {
-        paint_copied_toast(&painter, response.rect);
+        let bg = ui.visuals().widgets.active.bg_fill;
+        let fg = ui.visuals().widgets.active.fg_stroke.color;
+        let toast_pad = ui.spacing().item_spacing.y;
+        let toast_radius = ui.visuals().widgets.noninteractive.corner_radius;
+        paint_copied_toast(&painter, response.rect, bg, fg, toast_pad, toast_radius);
         ui.ctx().request_repaint();
     }
 
@@ -178,20 +205,26 @@ fn finish_host_selection(ui: &mut Ui, session: &mut GrokTermSession) {
     let _ = session.copy_selection_and_clear(ui.ctx());
 }
 
-fn paint_copied_toast(painter: &egui::Painter, term_rect: Rect) {
+fn paint_copied_toast(
+    painter: &egui::Painter,
+    term_rect: Rect,
+    bg: Color32,
+    fg: Color32,
+    pad: f32,
+    radius: egui::CornerRadius,
+) {
     let label = "Copied";
-    let pad = Vec2::new(10.0, 6.0);
+    let pad_v = Vec2::splat(pad.max(4.0));
     let font = FontId::proportional(13.0);
-    let galley = painter.layout_no_wrap(label.to_owned(), font, Color32::WHITE);
-    let size = galley.size() + pad * 2.0;
-    let origin = Pos2::new(term_rect.max.x - size.x - 10.0, term_rect.min.y + 10.0);
-    let rect = Rect::from_min_size(origin, size);
-    painter.rect_filled(
-        rect,
-        4.0,
-        Color32::from_rgba_unmultiplied(0x1B, 0x5E, 0x20, 220),
+    let galley = painter.layout_no_wrap(label.to_owned(), font, fg);
+    let size = galley.size() + pad_v * 2.0;
+    let origin = Pos2::new(
+        term_rect.max.x - size.x - pad_v.x,
+        term_rect.min.y + pad_v.y,
     );
-    painter.galley(origin + pad, galley, Color32::WHITE);
+    let rect = Rect::from_min_size(origin, size);
+    painter.rect_filled(rect, radius, bg);
+    painter.galley(origin + pad_v, galley, fg);
 }
 
 fn paint_grid(
@@ -234,10 +267,11 @@ fn paint_grid(
 
             painter.rect_filled(rect, 0.0, to_color32(bg));
             if selection.is_some_and(|s| s.contains(col, row)) {
+                let sel = ui.visuals().selection.bg_fill;
                 painter.rect_filled(
                     rect,
                     0.0,
-                    Color32::from_rgba_unmultiplied(0x26, 0x4F, 0x78, 160),
+                    Color32::from_rgba_unmultiplied(sel.r(), sel.g(), sel.b(), 160),
                 );
             }
 
@@ -268,10 +302,11 @@ fn paint_grid(
             let (ccol, crow) = visible_cursor(grid.cursor_col, grid.cursor_row, cols, rows);
             let x = origin.x + ccol as f32 * cell_w;
             let y = origin.y + crow as f32 * cell_h;
+            let ink = ui.visuals().text_color();
             painter.rect_filled(
                 Rect::from_min_size(Pos2::new(x, y), Vec2::new(cell_w, cell_h)),
                 0.0,
-                Color32::from_rgba_unmultiplied(0xD4, 0xD4, 0xD4, 100),
+                Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), 100),
             );
         }
     }

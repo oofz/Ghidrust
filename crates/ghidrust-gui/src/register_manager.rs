@@ -15,10 +15,11 @@
 //! instead of piling into `main.rs`.
 
 use crate::layout_tokens::FieldWidth;
-use ghidrust_core::FibScale;
-use ghidrust_core::ThemeDensity;
+use crate::panes::catalog_heading;
 use eframe::egui::{self, Color32, Ui};
 use ghidrust_core::process::RegisterSet;
+use ghidrust_core::FibScale;
+use ghidrust_core::ThemeDensity;
 use std::collections::BTreeMap;
 
 /// One user-set register value covering an address range.
@@ -547,15 +548,11 @@ pub fn render(
     if live_regs.is_some() {
         state.apply_live_registers(live_regs);
     }
-    ui.heading("Register Manager");
     let arch = format.unwrap_or("(no program)");
-    ui.small(
-        egui::RichText::new(format!(
-            "Register Manager · {arch} register lattice · session values + optional live debug sync"
-        ))
-        .color(muted),
+    let blurb = format!(
+        "Register Manager · {arch} register lattice · session values + optional live debug sync"
     );
-    ui.separator();
+    catalog_heading(ui, "Register Manager", &blurb, muted);
 
     if let Some(regs) = &state.live_snapshot {
         egui::CollapsingHeader::new("Live (debugger)")
@@ -631,7 +628,9 @@ pub fn render(
                     continue;
                 };
                 egui::CollapsingHeader::new(
-                    egui::RichText::new(kind.label()).strong().color(primary),
+                    egui::RichText::new(kind.label())
+                        .strong()
+                        .color(ui.visuals().text_color()),
                 )
                 .id_salt(("regmgr_group", *kind as u8))
                 .default_open(matches!(

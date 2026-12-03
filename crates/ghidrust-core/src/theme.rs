@@ -1,6 +1,7 @@
 //! Appearance themes as swappable **ThemeSpec** packs (Material 3 structure).
 //!
 //! Families:
+//! - **Quiet** — neutral warm-gray workspace, one periwinkle accent (default).
 //! - **Classic Ghidrust** — historical purple seed + derived M3 surface ladder.
 //! - **Modern** — Google Material 3 baseline color roles (light + dark).
 //! - **Future Console** — Amber Console CRT / neon tokens (see module notes).
@@ -40,8 +41,10 @@ impl ThemeMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AppearanceTheme {
-    /// Historical Ghidrust look (previous default tokens).
+    /// Neutral warm-gray workspace with one periwinkle accent.
     #[default]
+    Quiet,
+    /// Historical Ghidrust look (previous default tokens).
     ClassicGhidrust,
     /// Google Material 3 baseline (full role set, light + dark).
     Modern,
@@ -51,6 +54,7 @@ pub enum AppearanceTheme {
 
 impl AppearanceTheme {
     pub const ALL: &[AppearanceTheme] = &[
+        AppearanceTheme::Quiet,
         AppearanceTheme::ClassicGhidrust,
         AppearanceTheme::Modern,
         AppearanceTheme::FutureConsole,
@@ -58,6 +62,7 @@ impl AppearanceTheme {
 
     pub fn display_name(self) -> &'static str {
         match self {
+            AppearanceTheme::Quiet => "Quiet",
             AppearanceTheme::ClassicGhidrust => "Classic Ghidrust",
             AppearanceTheme::Modern => "Modern",
             AppearanceTheme::FutureConsole => "Future Console",
@@ -66,6 +71,7 @@ impl AppearanceTheme {
 
     pub fn id(self) -> &'static str {
         match self {
+            AppearanceTheme::Quiet => "quiet",
             AppearanceTheme::ClassicGhidrust => "classic_ghidrust",
             AppearanceTheme::Modern => "modern",
             AppearanceTheme::FutureConsole => "future_console",
@@ -74,6 +80,7 @@ impl AppearanceTheme {
 
     pub fn from_id(s: &str) -> Self {
         match s {
+            "quiet" => AppearanceTheme::Quiet,
             "modern" => AppearanceTheme::Modern,
             "future_console" | "amber" | "amber_console" => AppearanceTheme::FutureConsole,
             _ => AppearanceTheme::ClassicGhidrust,
@@ -82,6 +89,7 @@ impl AppearanceTheme {
 
     pub fn description(self) -> &'static str {
         match self {
+            AppearanceTheme::Quiet => "Neutral warm-gray surfaces with a single periwinkle accent.",
             AppearanceTheme::ClassicGhidrust => {
                 "Original Ghidrust CodeBrowser palette (M3-inspired purple)."
             }
@@ -142,7 +150,7 @@ pub struct M3Tokens {
     pub inverse_surface: [u8; 3],
     pub inverse_on_surface: [u8; 3],
     pub inverse_primary: [u8; 3],
-    /// M3 shape corner radius hint for egui (Classic = 5; Modern = 13; Future = 8).
+    /// M3 shape corner radius hint for egui (Quiet = 8; Classic = 5; Modern = 13; Future = 8).
     pub corner_radius: u8,
     /// Outline stroke width (Future Console uses 2px soft-key borders).
     pub stroke_width: f32,
@@ -408,6 +416,7 @@ pub struct ThemeSpec {
 /// Resolve a full theme pack for an appearance family + mode.
 pub fn theme_spec(appearance: AppearanceTheme, mode: ThemeMode) -> ThemeSpec {
     match appearance {
+        AppearanceTheme::Quiet => quiet_spec(mode),
         AppearanceTheme::ClassicGhidrust => classic_spec(mode),
         AppearanceTheme::Modern => modern_spec(mode),
         AppearanceTheme::FutureConsole => future_console_spec(mode),
@@ -427,6 +436,28 @@ pub fn m3_tokens(mode: ThemeMode) -> M3Tokens {
 // ---------------------------------------------------------------------------
 // Packs
 // ---------------------------------------------------------------------------
+
+fn quiet_spec(mode: ThemeMode) -> ThemeSpec {
+    ThemeSpec {
+        colors: quiet_colors(mode),
+        dark_base: matches!(mode, ThemeMode::Dark),
+        density: ThemeDensity::FIB_DESKTOP,
+        state_layers: ThemeStateLayers {
+            hover: HoverFill::PrimaryGamma(0.25),
+            active: ActiveFill::PrimaryGamma(0.35),
+            active_fg: ActiveFg::OnSurface,
+            selection_primary_gamma: 0.40,
+        },
+        elevation: ThemeElevation {
+            popup_shadow: ElevationShadow::Level2,
+        },
+        motion: ThemeMotion::SHORT2,
+        semantics: match mode {
+            ThemeMode::Dark => ThemeSemantics::DARK_CODE,
+            ThemeMode::Light => ThemeSemantics::LIGHT_CODE,
+        },
+    }
+}
 
 fn classic_spec(mode: ThemeMode) -> ThemeSpec {
     ThemeSpec {
@@ -499,6 +530,102 @@ fn tonal_step(rgb: [u8; 3], delta: i16) -> [u8; 3] {
         (i16::from(rgb[1]) + delta).clamp(0, 255) as u8,
         (i16::from(rgb[2]) + delta).clamp(0, 255) as u8,
     ]
+}
+
+/// Quiet — dark is the design. Light is the same hues lifted into gray.
+fn quiet_colors(mode: ThemeMode) -> M3Tokens {
+    match mode {
+        ThemeMode::Dark => {
+            let primary = [0x8E, 0xA2, 0xFF];
+            let on_primary = [0x12, 0x14, 0x1C];
+            let surface = [0x0E, 0x0F, 0x12];
+            let surface_container = [0x16, 0x18, 0x1D];
+            let on_surface = [0xE7, 0xE4, 0xDE];
+            let on_surface_variant = [0x8E, 0x93, 0x9C];
+            let outline = [0x2A, 0x2E, 0x36];
+            let error = [0xE8, 0x5D, 0x4C];
+            M3Tokens {
+                mode,
+                appearance: AppearanceTheme::Quiet,
+                primary,
+                on_primary,
+                primary_container: [0x2A, 0x3A, 0x72],
+                on_primary_container: on_surface,
+                secondary: on_surface_variant,
+                on_secondary: surface,
+                secondary_container: tonal_step(surface_container, 6),
+                on_secondary_container: on_surface,
+                tertiary: primary,
+                on_tertiary: on_primary,
+                tertiary_container: tonal_step(surface_container, 10),
+                on_tertiary_container: on_surface,
+                surface,
+                surface_dim: tonal_step(surface, -4),
+                surface_bright: tonal_step(surface_container, 18),
+                surface_container_lowest: tonal_step(surface, -5),
+                surface_container_low: tonal_step(surface, 4),
+                surface_container,
+                surface_container_high: tonal_step(surface_container, 10),
+                surface_container_highest: tonal_step(surface_container, 18),
+                on_surface,
+                on_surface_variant,
+                outline,
+                outline_variant: [0x22, 0x25, 0x2C],
+                error,
+                on_error: on_primary,
+                inverse_surface: on_surface,
+                inverse_on_surface: surface,
+                inverse_primary: [0x4C, 0x63, 0xE0],
+                corner_radius: 8,
+                stroke_width: 1.0,
+            }
+        }
+        ThemeMode::Light => {
+            let primary = [0x4C, 0x63, 0xE0];
+            let on_primary = [0xF4, 0xF6, 0xFC];
+            let surface = [0xF2, 0xF3, 0xF6];
+            let surface_container = [0xE4, 0xE6, 0xEA];
+            let on_surface = [0x16, 0x18, 0x1D];
+            let on_surface_variant = [0x5C, 0x61, 0x6A];
+            let outline = [0xA8, 0xAC, 0xB4];
+            let error = [0xE8, 0x5D, 0x4C];
+            M3Tokens {
+                mode,
+                appearance: AppearanceTheme::Quiet,
+                primary,
+                on_primary,
+                primary_container: [0xDC, 0xE3, 0xFF],
+                on_primary_container: on_surface,
+                secondary: on_surface_variant,
+                on_secondary: on_primary,
+                secondary_container: tonal_step(surface_container, -6),
+                on_secondary_container: on_surface,
+                tertiary: primary,
+                on_tertiary: on_primary,
+                tertiary_container: tonal_step(surface_container, -10),
+                on_tertiary_container: on_surface,
+                surface,
+                surface_dim: tonal_step(surface_container, -12),
+                surface_bright: surface,
+                surface_container_lowest: [0xFF, 0xFF, 0xFF],
+                surface_container_low: tonal_step(surface, -4),
+                surface_container,
+                surface_container_high: tonal_step(surface_container, -8),
+                surface_container_highest: tonal_step(surface_container, -14),
+                on_surface,
+                on_surface_variant,
+                outline,
+                outline_variant: tonal_step(outline, 16),
+                error,
+                on_error: [0x12, 0x14, 0x1C],
+                inverse_surface: on_surface,
+                inverse_on_surface: surface,
+                inverse_primary: [0x8E, 0xA2, 0xFF],
+                corner_radius: 8,
+                stroke_width: 1.0,
+            }
+        }
+    }
 }
 
 /// Classic — frozen brand seeds with a derived M3 surface container ladder.
@@ -831,6 +958,39 @@ mod tests {
         ));
 
         assert_eq!(theme_tokens(AppearanceTheme::Modern, ThemeMode::Dark), modern.colors);
+    }
+
+    #[test]
+    fn quiet_dark_is_specified_and_light_is_lifted_gray() {
+        assert_eq!(AppearanceTheme::default(), AppearanceTheme::Quiet);
+        assert_eq!(AppearanceTheme::Quiet.display_name(), "Quiet");
+        assert_eq!(AppearanceTheme::Quiet.id(), "quiet");
+
+        let dark = theme_spec(AppearanceTheme::Quiet, ThemeMode::Dark);
+        assert!(dark.dark_base);
+        assert_eq!(dark.colors.surface, [0x0E, 0x0F, 0x12]);
+        assert_eq!(dark.colors.surface_container, [0x16, 0x18, 0x1D]);
+        assert_eq!(dark.colors.on_surface, [0xE7, 0xE4, 0xDE]);
+        assert_eq!(dark.colors.on_surface_variant, [0x8E, 0x93, 0x9C]);
+        assert_eq!(dark.colors.primary, [0x8E, 0xA2, 0xFF]);
+        assert_eq!(dark.colors.on_primary, [0x12, 0x14, 0x1C]);
+        assert_eq!(dark.colors.error, [0xE8, 0x5D, 0x4C]);
+        assert_eq!(dark.colors.outline, [0x2A, 0x2E, 0x36]);
+        assert_eq!(dark.colors.corner_radius, 8);
+        assert_eq!(dark.colors.stroke_width, 1.0);
+        assert!(dark.colors.primary[2] > dark.colors.primary[0]);
+        assert!(dark.colors.primary[2] > dark.colors.primary[1]);
+
+        let light = theme_spec(AppearanceTheme::Quiet, ThemeMode::Light);
+        assert!(!light.dark_base);
+        assert!(light.colors.surface[0] > dark.colors.surface[0]);
+        assert_eq!(light.colors.error, dark.colors.error);
+        assert_eq!(light.colors.corner_radius, 8);
+        assert_eq!(light.colors.stroke_width, 1.0);
+        assert!(light.colors.primary[2] > light.colors.primary[0]);
+        assert!(light.colors.primary[2] > light.colors.primary[1]);
+        assert_ne!(light.colors.surface, dark.colors.surface);
+        assert_ne!(light.colors.primary, dark.colors.primary);
     }
 
     #[test]

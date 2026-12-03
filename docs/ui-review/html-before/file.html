@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>file</title>
+<style>
+  html, body { margin: 0; background: #F2F3F6; color: #16181D;
+    font-family: "Segoe UI", sans-serif; font-size: 14px; }
+  .shell { width: 1280px; height: 800px; display: flex; flex-direction: column;
+    background: #F2F3F6; position: relative; overflow: hidden; }
+  .bar { height: 40px; display: flex; align-items: center; gap: 8px;
+    padding: 0 8px; background: #F2F3F6; border-bottom: 1px solid #B8BCC4;
+    flex: none; }
+  .brand { padding: 0 8px; font-size: 14px; font-weight: 500; }
+  .menus { display: flex; align-items: center; flex: 1; overflow: hidden; gap: 0; }
+  .mtitle { position: relative; height: 32px; padding: 0 8px; border-radius: 8px;
+    font-size: 13px; display: flex; align-items: center; white-space: nowrap; }
+  .mtitle.on { background: #DCE3FF; }
+  .search { width: 220px; height: 32px; border-radius: 8px; background: #DCDEE2;
+    display: flex; align-items: center; gap: 8px; padding: 0 8px; color: #5C616A;
+    font-size: 14px; flex: none; }
+  .iconbtn { width: 32px; height: 32px; border-radius: 8px; display: flex;
+    align-items: center; justify-content: center; flex: none; }
+  .body { flex: 1; display: flex; min-height: 0; }
+  .rail { width: 80px; background: #F2F3F6; border-right: 1px solid #B8BCC4;
+    display: flex; flex-direction: column; align-items: center; padding: 8px 0; flex: none; }
+  .rail .sp { flex: 1; }
+  .railbtn { width: 80px; display: flex; flex-direction: column; align-items: center;
+    gap: 2px; padding: 4px 0; color: #5C616A; font-size: 12px; }
+  .pill { width: 56px; height: 32px; border-radius: 16px; display: flex;
+    align-items: center; justify-content: center; }
+  .railbtn.on { color: #16181D; }
+  .railbtn.on .pill { background: #DCE3FF; }
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: #F2F3F6; }
+  .rowline { display: flex; min-height: 0; flex: 1; }
+  .status { height: 28px; padding: 0 12px; display: flex; align-items: center;
+    background: #DCDEE2; color: #5C616A; font-size: 12px; border-top: 1px solid #B8BCC4; }
+  .cardwrap { flex: 1; display: flex; align-items: center; justify-content: center; background: #F2F3F6; }
+  .card { width: 560px; max-height: 640px; padding: 24px; border-radius: 28px;
+    background: #E4E6EA; display: flex; flex-direction: column; gap: 8px; }
+  .title16 { font-size: 16px; }
+  .body14 { font-size: 14px; color: #16181D; }
+  .muted { font-size: 14px; color: #5C616A; }
+  .filled { height: 36px; padding: 0 16px; border-radius: 8px; background: #4C63E0;
+    color: #F4F6FC; font-size: 14px; display: inline-flex; align-items: center; }
+  .actions { display: flex; gap: 8px; }
+  .menu { position: absolute; top: 40px; left: 8px; width: 280px; background: #E4E6EA;
+    border: 1px solid #B8BCC4; border-radius: 8px; z-index: 5;  }
+  .menu.after { position: absolute; top: 100%; left: 0; }
+  .mitem { height: 32px; padding: 0 12px; display: flex; align-items: center;
+    justify-content: space-between; font-size: 13px; }
+  .mitem.hot { background: #D6D9E8; }
+  .tree { width: 240px; background: #EEEFF2; border-right: 1px solid #B8BCC4;
+    display: flex; flex-direction: column; flex: none; }
+  .tabs { display: flex; gap: 4px; padding: 4px; }
+  .btn { height: 32px; padding: 0 12px; border-radius: 8px; font-size: 14px;
+    display: flex; align-items: center; color: #16181D; box-sizing: border-box; }
+  .hosthead .btn, .tabstrip .btn, .dockbar .btn, .dhead .btn, .tabs .btn, .actions .btn {
+    display: inline-flex; width: auto; }
+  .btn.on { background: #DCE3FF; }
+  .btn.hover { background: #D6D9E8; }
+  .head12 { font-size: 12px; color: #5C616A; padding: 8px 8px 0; }
+  .section { height: 28px; padding: 0 12px; display: flex; align-items: center;
+    background: #E4E6EA; border-bottom: 1px solid #B8BCC4; color: #5C616A;
+    font-size: 12px; font-weight: 500; letter-spacing: 1px; }
+  .flat { height: 32px; padding: 0 8px; display: flex; align-items: center;
+    font-family: Consolas, monospace; font-size: 13px; background: #F2F3F6; }
+  .flat.on { background: #DCE3FF; }
+  .flat.ui { font-family: "Segoe UI", sans-serif; font-size: 14px; background: transparent; padding: 0 12px; }
+  .flat.ui.on { background: #DCE3FF; }
+  .split { flex: 1; display: flex; min-width: 0; }
+  .listing { flex: 1; background: #F2F3F6; border-right: 1px solid #B8BCC4; min-width: 0; }
+  .decomp { flex: 1; background: #EEEFF2; min-width: 0; }
+  .cols { height: 36px; display: flex; align-items: center; padding: 0 8px; gap: 8px;
+    border-bottom: 1px solid #B8BCC4; font-size: 12px; color: #5C616A; }
+  .cols.after { height: 28px; background: #E4E6EA; letter-spacing: 1px; font-weight: 500; }
+  .insn { height: 28px; display: flex; align-items: center; padding: 0 8px; gap: 8px;
+    font-family: Consolas, monospace; font-size: 13px; }
+  .insn.on { background: #DCE3FF; }
+  .name { font-size: 14px; padding: 0 12px; height: 32px; display: flex; align-items: center; }
+  .dhead { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px;
+    border-bottom: 1px solid #B8BCC4; }
+  .dhead.after { background: #E4E6EA; }
+  .mono { font-family: Consolas, monospace; font-size: 13px; padding: 2px 8px; white-space: pre; }
+  .tool { flex: 1; background: #F2F3F6; overflow: hidden; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+  .bottom { height: 176px; background: #E4E6EA; border-top: 1px solid #B8BCC4;
+    display: flex; flex-direction: column; }
+  .dockbar { height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 8px; }
+  .host { flex: 1; display: flex; flex-direction: column; background: #F2F3F6; min-width: 0; }
+  .hosthead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+    padding: 8px 12px; border-bottom: 1px solid #B8BCC4; background: transparent; }
+  .tabstrip { height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 8px;
+    overflow: hidden; background: transparent;  }
+  svg { display: block; }
+</style></head>
+<body><div class="shell">
+<div class="bar">
+      <div class="brand">Ghidrust</div>
+      <div class="menus"><div class="mtitle on" data-file=1>File</div><div class="mtitle">Edit</div><div class="mtitle">Analysis</div><div class="mtitle">Navigation</div><div class="mtitle">Search</div><div class="mtitle">Select</div><div class="mtitle">Tools</div><div class="mtitle">Graph</div><div class="mtitle">Window</div><div class="mtitle">Debugger</div><div class="mtitle">Network</div><div class="mtitle">Help</div></div>
+      <div class="search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#5C616A" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15 L20.5 20.5"/></svg>Search</div>
+      <div class="iconbtn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#5C616A" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3.5 L8 8.5 L7 15 L4.5 17.5 L19.5 17.5 L17 15 L16 8.5 Z"/><circle cx="12" cy="20" r="1.6"/></svg></div>
+      <div class="iconbtn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#5C616A" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="6.2"/><path d="M17.20 12.00 L21.40 12.00"/><path d="M15.68 15.68 L18.65 18.65"/><path d="M12.00 17.20 L12.00 21.40"/><path d="M8.32 15.68 L5.35 18.65"/><path d="M6.80 12.00 L2.60 12.00"/><path d="M8.32 8.32 L5.35 5.35"/><path d="M12.00 6.80 L12.00 2.60"/><path d="M15.68 8.32 L18.65 5.35"/></svg></div>
+    </div>
+<div class="body"><div class="cardwrap"><div class="card">
+      <div class="title16">Start</div>
+      <div class="muted">Open a project to reverse engineer.</div>
+      <div class="actions"><div class="filled">Open project</div><div class="filled">Create project</div></div>
+      <div class="body14">Recent</div>
+      <div class="muted">No recent projects.</div>
+    </div></div></div>
+<div class="status">Project · Open a project to start</div>
+<div class="menu"><div class="mitem">New Project…</div><div class="mitem">Open Project…</div><div class="mitem">Open / Load binary…</div><div class="mitem">Import binary into project…</div><div class="mitem">Add To Program…</div><div class="mitem">Batch Import…</div><div class="mitem">Save analysis results…</div><div class="mitem">Save As…</div><div class="mitem">Export Program…</div><div class="mitem">Load PDB File…</div><div class="mitem">Parse C Source…</div><div class="mitem">Print…</div><div class="mitem">Close program</div><div class="mitem">Exit</div></div>
+</div>
+<script>
+const file = document.querySelector("[data-file]");
+const menu = document.querySelector(".menu.after");
+if (file && menu) {
+  const r = file.getBoundingClientRect();
+  menu.style.left = r.left + "px";
+  menu.style.top = r.bottom + "px";
+}
+</script>
+</body></html>

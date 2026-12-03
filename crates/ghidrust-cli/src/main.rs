@@ -8,6 +8,7 @@ mod disasm_cmd;
 mod friction;
 mod mcp_decode;
 mod net_cmds;
+mod net_ips;
 
 use ghidrust_core::{
     analyze_path, analyzer_catalog, artifact_get, artifact_query, assess_decompile_bounds,
@@ -104,7 +105,16 @@ fn server_info_json() -> Value {
     "net_rules_check",
     "net_rules_update",
     "net_pivots",
-    "net_job_get"
+    "net_job_get",
+    "net_ips_status",
+    "net_ips_list",
+    "net_ips_block",
+    "net_ips_unblock",
+    "net_quarantine_list",
+    "net_quarantine_plan",
+    "net_quarantine_apply",
+    "net_quarantine_restore",
+    "net_quarantine_open"
                ],
     "decode_diet": decode_block["features"]["decode_diet"],
     "x86_reduce": decode_block["features"]["x86_reduce"],
@@ -276,6 +286,7 @@ fn main() -> ExitCode {
         }
         "rtti-gpu-bench" => cmd_rtti_gpu_bench(&args[1..], json_mode),
         "project" => cmd_project(&args[1..], json_mode),
+        "netd" => net_ips::cmd_netd(&args[1..], json_mode),
         "mcp" => run_mcp_stdio(),
         other => {
             eprintln!("unknown command: {other}");
@@ -325,11 +336,14 @@ fn print_help() {
            ghidrust process list|attach|launch|resume|detach|modules|read|resolve|regions|\n\
                     break|continue|pause|wait|step|threads|regs|stack|scan|watch|vtable|snapshot … [--json]\n\
              # attach/launch: -mode observe|debug; launch debug: -break-at-entry\n\
-           ghidrust net dig|playbook|connections|owners|ifaces|capture|flows|detect|alerts|rules|pivots … [--json]\n\
+           ghidrust net dig|playbook|connections|owners|ifaces|capture|flows|detect|alerts|rules|ips|quarantine|pivots … [--json]\n\
              # Ghidnet (tool_surface>=8): attribute → detect → dig; `ghidrust net help`\n\
              #   net rules update et-open [--from-archive FILE] [--et-version V] [--url URL] [--dest DIR]\n\
              #   net detect --pcap FILE [--rules PATH]   # default: active ET pack + ghidrust-minimal\n\
+             #   net ips status|enable|disable  # Wave-1 ALE IPS, default OFF\n\
+             #   net quarantine apply --id ID --confirm  # never auto; ignore=Allow once\n\
              #   net capture start [--iface NAME|--replay FILE]  # live = ghidnetcap; privilege_required if unprivileged\n\
+           ghidrust netd [--once] [--json]\n\
            ghidrust rtti <path> [--filter|--name|--exact] [--match MODE] [--json]\n\
            ghidrust analyzers [--json]\n\
            ghidrust analyze <path> [--analyzers a,b | --analyzer NAME ...] [--gpu] [--json]\n\
@@ -4213,6 +4227,86 @@ description: "Auto-detect a short peel chain (depth 1..4) maximizing printable r
                     "flow_id": { "type": "string" }
                 },
                 "required": ["pcap"]
+            }),
+        },
+        ToolDef {
+            name: "net_ips_status",
+            description: "IPS enablement and kernel/privilege status (Wave 1 ALE; default OFF)",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "net_ips_list",
+            description: "List intended WFP/ALE filters (kernel=false unless live engine applied)",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "net_ips_block",
+            description: "Block a remote 5-tuple (destructive). Does not move files.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ip": { "type": "string" },
+                    "port": { "type": "integer" },
+                    "proto": { "type": "string" },
+                    "sid": { "type": "integer" }
+                },
+                "required": ["ip"]
+            }),
+        },
+        ToolDef {
+            name: "net_ips_unblock",
+            description: "Remove an IPS filter by id (destructive)",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "id": { "type": "string" } },
+                "required": ["id"]
+            }),
+        },
+        ToolDef {
+            name: "net_quarantine_list",
+            description: "Pending Allow/Always allow/Quarantine decisions (timeout = Allow once)",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "net_quarantine_plan",
+            description: "Write a quarantine plan JSON without moving the file",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "id": { "type": "string" }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "net_quarantine_apply",
+            description: "Apply GRNQ wrap+move. Requires confirm:true. Never auto. Never delete.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["id"]
+            }),
+        },
+        ToolDef {
+            name: "net_quarantine_restore",
+            description: "Unwrap a GRNQ vault item back to the original path (or beside if occupied)",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "id": { "type": "string" } },
+                "required": ["id"]
+            }),
+        },
+        ToolDef {
+            name: "net_quarantine_open",
+            description: "Decrypt GRNQ to memory for analysis; does not restore a runnable PE to the original path",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "id": { "type": "string" } },
+                "required": ["id"]
             }),
         },
         ToolDef {

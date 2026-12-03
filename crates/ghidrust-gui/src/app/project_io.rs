@@ -12,7 +12,6 @@ use ghidrust_core::{
 };
 use std::path::{Path, PathBuf};
 
-
 pub(crate) fn recent_projects_path() -> PathBuf {
     // %APPDATA%/ghidrust/recent_projects.txt (or home fallback)
     if let Ok(appdata) = std::env::var("APPDATA") {
@@ -49,7 +48,6 @@ pub(crate) fn save_recent_projects(paths: &[String]) {
 }
 
 impl GhidrustApp {
-
     pub(crate) fn menu_import_paths(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
             self.path_input = path.display().to_string();
@@ -67,13 +65,21 @@ impl GhidrustApp {
     pub(crate) fn save_results_as(&mut self, folder: PathBuf) -> Result<(), String> {
         self.save_results()?;
         let (analysis, listing) = {
-            let id = self.active_file_id.as_ref().ok_or_else(|| "no active project file".to_string())?;
-            let project = self.project.as_ref().ok_or_else(|| "no project open".to_string())?;
+            let id = self
+                .active_file_id
+                .as_ref()
+                .ok_or_else(|| "no active project file".to_string())?;
+            let project = self
+                .project
+                .as_ref()
+                .ok_or_else(|| "no project open".to_string())?;
             (project.analysis_path(id), project.listing_export_path(id))
         };
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         for source in [analysis, listing] {
-            let name = source.file_name().ok_or_else(|| "invalid result path".to_string())?;
+            let name = source
+                .file_name()
+                .ok_or_else(|| "invalid result path".to_string())?;
             std::fs::copy(&source, folder.join(name)).map_err(|e| e.to_string())?;
         }
         self.status = format!("Copied saved analysis to {}", folder.display());
@@ -189,8 +195,6 @@ impl GhidrustApp {
     pub(crate) fn cancel_delete_file(&mut self) {
         self.pending_delete = None;
     }
-
-
 
     /// Project Window–style rows for the Project Tree (testable without a window).
     pub(crate) fn project_tree_model(&self) -> Option<ProjectTreeModel> {
@@ -331,7 +335,7 @@ impl GhidrustApp {
     }
 
     /// Auto-install embedded (or workspace) skill into the open project so the
-    /// Grok Start checklist Skill row is green before the user clicks Start.
+    /// skill file exists before the user clicks Start Grok.
     pub(crate) fn ensure_project_skill_wired(&mut self) {
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return;
@@ -339,7 +343,11 @@ impl GhidrustApp {
         let (_body, skill_source) = load_skill_body();
         // Reset so a new project root always re-attempts wire.
         self.grok_pane.skill_wired_root = None;
-        crate::agent_pane::ensure_skill_for_project(&mut self.grok_pane, &root, skill_source.as_deref());
+        crate::agent_pane::ensure_skill_for_project(
+            &mut self.grok_pane,
+            &root,
+            skill_source.as_deref(),
+        );
         if let Some(err) = &self.grok_pane.skill_wire_error {
             self.log_error(err.clone());
         } else if let Some(path) = self

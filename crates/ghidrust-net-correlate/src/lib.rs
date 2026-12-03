@@ -4,6 +4,7 @@ use ghidrust_core::{
     envelope_or_spill, extract_iocs, filter_imports, load_path, run_analyzers, xrefs_to_string_filter,
     DEFAULT_PREVIEW_LIMIT,
 };
+use ghidrust_decomp::decompile_at;
 use ghidrust_net_schema::{
     Alert, ClosedLoopConfig, DigFinding, DigJob, DigPlan, DigResult, DigStep, NetHint,
 };
@@ -185,6 +186,39 @@ pub fn execute_playbook_offline(plan: &DigPlan) -> Result<DigResult, String> {
         evidence: Some(format!("base={:#x}", prog.image_base)),
     });
 
+    let limit = 3usize;
+    let mut addrs: Vec<u64> = Vec::new();
+    if !needle.is_empty() {
+        for x in xrefs_to_string_filter(&prog, &needle) {
+            if !addrs.contains(&x.from) {
+                addrs.push(x.from);
+            }
+            if addrs.len() >= limit {
+                break;
+            }
+        }
+    }
+    if addrs.is_empty() {
+        addrs.push(prog.entry.unwrap_or(prog.image_base));
+    }
+    for va in addrs.into_iter().take(limit) {
+        match decompile_at(&prog, va, 48) {
+            Ok(d) => {
+                let c: String = d.pseudo_c.chars().take(480).collect();
+                findings.push(DigFinding {
+                    kind: "decompile".into(),
+                    detail: c,
+                    evidence: Some(format!("{va:#x}")),
+                });
+            }
+            Err(e) => findings.push(DigFinding {
+                kind: "decompile".into(),
+                detail: format!("decompile {va:#x}: {e}"),
+                evidence: Some(format!("{va:#x}")),
+            }),
+        }
+    }
+
     let envelope = envelope_or_spill(
         "net_dig",
         json!([{
@@ -332,6 +366,7 @@ mod tests {
             timestamp_ms: 0,
             host: Some("example.test".into()),
             ioc: None,
+            summary: None,
         };
         let cfg = ClosedLoopConfig {
             auto_analyze: true,
@@ -341,5 +376,13 @@ mod tests {
         let job = execute_closed_loop(&alert, &pe, &cfg).unwrap();
         assert_eq!(job.status, "ok");
         assert!(!job.job_id.is_empty());
+        assert!(
+            job.result
+                .findings
+                .iter()
+                .any(|f| f.kind == "decompile"),
+            "{:?}",
+            job.result.findings
+        );
     }
 }

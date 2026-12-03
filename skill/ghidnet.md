@@ -7,8 +7,8 @@ In-tree **attribute → detect → dig**. No Suricata binary, no `suricata-updat
 | Surface | Entry |
 |---------|--------|
 | MCP | `net_*` tools; `net_rules_update` for ET Open |
-| CLI | `ghidrust net help` — `dig\|playbook\|connections\|owners\|ifaces\|capture\|flows\|detect\|alerts\|rules\|pivots … [--json]` |
-| GUI | **Network** menu / **Window → Network** — tabs Connections \| Capture \| Alerts \| Rules \| Dig |
+| CLI | `ghidrust net help` — `ids\|dig\|playbook\|connections\|owners\|ifaces\|capture\|flows\|detect\|alerts\|rules\|pivots … [--json]` |
+| GUI | **Network** menu / **Window → Network** — **IDS starts when the window opens**. Tabs Connections \| Capture \| Alerts \| Rules \| Dig |
 | Helper bin | `target/release/ghidrust-netcap` |
 | Bundled GNR | `rules/ghidrust-minimal.rules` (always merged into the active pack) |
 | Active pack | `GHIDRUST_RULES_DIR` or `%APPDATA%/ghidrust/rules` / `~/.ghidrust/rules` (`et-open/<version>/` + `active.json`) |
@@ -51,7 +51,9 @@ Default fetch: `https://rules.emergingthreats.net/open` (`emerging.rules.tar.gz`
 
 ## Detect / IDS vs IPS
 
-Actions `alert`, `pass`, and `drop` are **recorded as alerts**. `drop` is not a kernel/NFQUEUE/WFP block. Inline block stays off unless `GHIDRUST_NET_INLINE=1`.
+Opening the Network host turns **IDS on** for that window: live connection rows + ET detect, with owner **image path** when the OS socket table matches the 5-tuple. **Decompile** loads that PE into Listing and focuses the Decompiler at the playbook address. Closing the window stops IDS. `ghidrust net ids` prints one snapshot and exits (`owner_source` is `frame`, `live_sockets`, or `none`). `ghidrust net ids follow` is a foreground loop in that process until it is killed. There is no cross-process `status`/`stop`.
+
+Actions `alert`, `pass`, and `drop` are **recorded as alerts**. IPS is **OFF** until `net ips enable` or the Network **IPS** switch (or `GHIDRUST_NET_INLINE=1` in tests). IPS blocks **new** ALE connections only for `drop` rules and for **Block** / `net ids block --ip --port --confirm`. ET `alert` rows do not auto-block. `kernel:true` only after `FwpmFilterAdd0` or `FwpmFilterEnum0` on sublayer `ghidrust-ale`; unelevated = `privilege_required`. Auto-quarantine is a second switch, default off, requires IPS and one confirm (`net quarantine auto on` is that confirm). Auto-drill stays off. Ignore/timeout of the Allow/Quarantine prompt = **Allow once** (file untouched). `net_quarantine_apply` requires `confirm:true`. Running image fails closed (`cannot quarantine while running; network remains blocked`). Vault GRNQ01 under `%PROGRAMDATA%/ghidrust/quarantine` (SYSTEM+Admins+owner ACL). Restore round-trips timestamps/ACLs. `ghidrust netd` listens on `\\.\pipe\ghidrust-netd` (`--once` for smoke). Never auto-delete. Grok auto-investigate is opt-in (`GHIDRUST_IPS_GROK=1`) ReadOnly.
 
 **Loaded:** `content` / `pcre`, `nocase`, `distance`/`within` (cursor = previous hit end), sticky buffers `http.uri`/`http.host`/`http.method`/`http.header` / `dns.query` / `tls.sni`, `flow:established|to_server|to_client`, `$HOME_NET` / `$HTTP_SERVERS` / CIDR.
 
@@ -80,5 +82,6 @@ ghidrust net detect --pcap capture.grncap --rules rules/ghidrust-minimal.rules -
 - Never invent hosts/IOCs; `pid_confidence=unknown` is not ground truth.
 - Airgap: refuses `net_connections` / `net_owners` / `net_ifaces` / `net_capture_*` / `net_flows` / `net_detect`; path-only `net_dig` / `net_playbook` allowed. ET install in airgap: `from_archive` only.
 - Do not install Suricata/Wireshark/Npcap crates as a substitute — engines are `ghidrust-net-*`.
-- Do not claim Suricata-complete matching or kernel IPS. Empty detect after a large `skipped` count is honest, not a silent miss of those SIDs.
+- Do not claim Suricata-complete matching, kernel packet IPS, or vNIC divert. Empty detect after a large `skipped` count is honest, not a silent miss of those SIDs.
+- Do not apply quarantine without confirm. Do not add a delete tool.
 - `net_job_get` is a stub.

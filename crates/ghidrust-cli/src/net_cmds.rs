@@ -3,12 +3,16 @@
 use ghidrust_agent::{is_network_observe_tool, AgentMode};
 use ghidrust_net_attr::{list_connections, owner_for_pid, ConnFilter};
 use ghidrust_net_capture::{
-    capture_start, capture_status, capture_stop, flows, list_interfaces, CaptureStartRequest,
+    capture_frames, capture_start, capture_status, capture_stop, flows, list_interfaces, read_frames,
+    CaptureStartRequest,
 };
 use ghidrust_net_correlate::{
     compile_playbook, execute_closed_loop, execute_playbook_offline, playbook_to_mcp_chain,
 };
-use ghidrust_net_detect::{compile_rules_text, detect_capture_file, detect_frames, last_alerts, load_rules};
+use ghidrust_net_detect::{
+    attr_owners_from_conns, compile_rules_text, detect_capture_file, detect_frames, detect_new_frames,
+    last_alerts, load_rules,
+};
 use ghidrust_net_flow::Frame;
 use ghidrust_net_parse::extract_pivots;
 use ghidrust_net_rules::{
@@ -19,9 +23,11 @@ use ghidrust_net_schema::{
     Alert, ClosedLoopConfig, Confidence, FlowKey, NetHint, NetworkInfo, Owner,
 };
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Mutex;
+use std::time::Duration;
 
 static ALERT_INDEX: Mutex<Vec<Alert>> = Mutex::new(Vec::new());
 
@@ -41,6 +47,8 @@ pub fn network_info_json() -> Value {
             "pivots".into(),
             "et-open".into(),
             "ids".into(),
+            "ips".into(),
+            "quarantine".into(),
         ],
         native: true,
         capture: true,
@@ -78,17 +86,29 @@ fn print_net_help() {
            ghidrust net rules update et-open [--from-archive FILE] [--url URL] [--et-version V] [--dest DIR] [--json]\n\
            ghidrust net rules list [--json]\n\
            ghidrust net rules check|load --path FILE [--json]\n\
+           ghidrust net ids [--once|status] [--replay FILE] [--json]\n\
+           ghidrust net ids follow [--iface NAME] [--json]\n\
+           ghidrust net ids block --ip IP --port N [--proto tcp] --confirm [--json]\n\
            ghidrust net detect --pcap FILE [--rules PATH] [--json]\n\
            ghidrust net detect --payload-file FILE [--rules PATH] [--json]\n\
            ghidrust net alerts [--max N] [--json]\n\
            ghidrust net pivots --pcap FILE [--json]\n\
            ghidrust net dig [--path FILE] [--host H] [--ioc S] [--from-alert ID] [--execute] [--live] [--json]\n\
            ghidrust net playbook [--path FILE] [--host H] [--ioc S] [--json]\n\
+           ghidrust net ips status|enable|disable|list|unblock <id>|clear [--json]\n\
+           ghidrust net quarantine list|plan --path FILE|apply --id ID --confirm|restore --id ID|open --id ID|auto on|off|status [--json]\n\
+           ghidrust netd [--once] [--json]   # default: named pipe \\\\.\\pipe\\ghidrust-netd\n\
          \n\
          Detect (no --rules) uses the active ET Open pack + rules/ghidrust-minimal.rules.\n\
          Pack dir: GHIDRUST_RULES_DIR, else %APPDATA%/ghidrust/rules (Windows) or ~/.ghidrust/rules.\n\
          Live capture: ghidnetcap (Windows NPF or SIO_RCVALL; Unix packet sockets). Fail-closed: privilege_required.\n\
-         IDS: alert/pass/drop are recorded as alerts; drop is not kernel IPS. See README Ghidnet.\n"
+         Open Network: IDS is on. `ghidrust net ids` prints one snapshot and exits. `net ids follow` loops until killed.\n\
+         IPS default OFF. It blocks new ALE connections on drop rules and on `net ids block --confirm`. ET alert rows do not auto-block.\n\
+         Auto-quarantine default OFF (`net quarantine auto`, requires IPS). Auto-drill is not implemented.\n\
+         Quarantine never auto-applies unless that switch is on. Ignore=Allow once.\n\
+         Apply requires --confirm. Running image: apply fails closed (network stays blocked).\n\
+         Vault: %PROGRAMDATA%/ghidrust/quarantine (SYSTEM+Admins ACL; not the install dir).\n\
+         netd listens on \\\\.\\pipe\\ghidrust-netd; --once prints status and exits.\n"
     );
 }
 
@@ -114,6 +134,7 @@ pub fn cmd_net(args: &[String], json: bool) -> ExitCode {
         "capture" => cmd_capture(&args[1..], json),
         "flows" => cmd_flows(&args[1..], json),
         "detect" => cmd_detect(&args[1..], json),
+        "ids" => cmd_ids(&args[1..], json),
         "alerts" => {
             let max = opt(args, "max").and_then(|s| s.parse().ok());
             let mut alerts = last_alerts(max);
@@ -124,6 +145,8 @@ pub fn cmd_net(args: &[String], json: bool) -> ExitCode {
             ExitCode::SUCCESS
         }
         "rules" => cmd_rules(&args[1..], json),
+        "ips" => crate::net_ips::cmd_ips(&args[1..], json),
+        "quarantine" => crate::net_ips::cmd_quarantine(&args[1..], json),
         "pivots" => cmd_pivots(&args[1..], json),
         other => {
             eprintln!("unknown net subcommand: {other}");
@@ -389,6 +412,177 @@ fn resolve_detect_rules(rules_path: Option<&str>) -> Result<(CompiledRuleset, St
     }
 }
 
+fn cmd_ids(args: &[String], json: bool) -> ExitCode {
+    if matches!(args.first().map(|s| s.as_str()), Some("help") | Some("-h")) {
+        eprintln!(
+            "usage: ghidrust net ids [--once|status] [--replay FILE] [--json]\n       ghidrust net ids follow [--iface NAME] [--json]\n       ghidrust net ids block --ip IP --port N [--proto tcp] --confirm [--json]"
+        );
+        return ExitCode::SUCCESS;
+    }
+    match args.first().map(|s| s.as_str()) {
+        Some("block") => return crate::net_ips::cmd_ids_block(&args[1..], json),
+        Some("follow") => return cmd_ids_follow(&args[1..], json),
+        _ => {}
+    }
+    let conns = list_connections(&ConnFilter::default()).unwrap_or_default();
+    let mut alerts = last_alerts(Some(64));
+    if alerts.is_empty() {
+        alerts = ALERT_INDEX.lock().unwrap().clone();
+    }
+    let sources = if let Some(replay) = opt(args, "replay") {
+        match resolve_detect_rules(None) {
+            Ok((rules, _)) => {
+                let frames = match read_frames(std::path::Path::new(&replay)) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let stamped: Vec<bool> = frames.iter().map(|f| f.owner.is_some()).collect();
+                let owners = attr_owners_from_conns(&frames, &conns);
+                match detect_frames(&frames, &rules, &owners) {
+                    Ok(a) => {
+                        let sources: Vec<String> = a
+                            .iter()
+                            .map(|alert| owner_source(alert, &frames, &stamped))
+                            .collect();
+                        ALERT_INDEX.lock().unwrap().clone_from(&a);
+                        alerts = a;
+                        sources
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        alerts
+            .iter()
+            .map(|a| {
+                if a.owner.as_ref().and_then(|o| o.image_path.as_ref()).is_some() {
+                    "live_sockets".into()
+                } else {
+                    "none".into()
+                }
+            })
+            .collect()
+    };
+    let policy = ghidrust_net_enforce::load_policy(&ghidrust_net_enforce::policy_dir());
+    let alerts_json: Vec<Value> = alerts
+        .iter()
+        .zip(sources.iter())
+        .map(|(a, src)| {
+            let mut v = serde_json::to_value(a).unwrap_or(json!({}));
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("owner_source".into(), json!(src));
+            }
+            v
+        })
+        .collect();
+    print_val(
+        &json!({
+            "ids": "snapshot",
+            "connections": conns,
+            "alerts": alerts_json,
+            "ips": ghidrust_net_enforce::ips_enabled(),
+            "auto_quarantine": policy.auto_quarantine && policy.auto_quarantine_confirmed,
+            "auto_drill": false,
+        }),
+        json,
+    );
+    ExitCode::SUCCESS
+}
+
+fn owner_source(alert: &Alert, frames: &[ghidrust_net_flow::Frame], stamped: &[bool]) -> String {
+    if alert.owner.as_ref().and_then(|o| o.image_path.as_ref()).is_none() {
+        return "none".into();
+    }
+    let Some(key) = &alert.flow_key else {
+        return "live_sockets".into();
+    };
+    let from_frame = frames.iter().enumerate().any(|(i, f)| {
+        stamped.get(i).copied().unwrap_or(false)
+            && f.proto.eq_ignore_ascii_case(&key.proto)
+            && f.src == key.src
+            && f.src_port == key.src_port
+            && f.dst == key.dst
+            && f.dst_port == key.dst_port
+    });
+    if from_frame {
+        "frame".into()
+    } else {
+        "live_sockets".into()
+    }
+}
+
+fn cmd_ids_follow(args: &[String], json: bool) -> ExitCode {
+    let iface = opt(args, "iface");
+    let req = CaptureStartRequest {
+        iface,
+        filter: None,
+        pid: None,
+        path_substr: None,
+        out_dir: None,
+        max_bytes: 32 * 1024 * 1024,
+        replay_path: None,
+    };
+    let started = match capture_start(req) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (rules, _) = match resolve_detect_rules(None) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            let _ = capture_stop(&started.session_id);
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!(
+        "ghidrust net ids follow session {} (Ctrl+C stops; this process only)",
+        started.session_id
+    );
+    let mut seen = HashSet::new();
+    loop {
+        let _ = capture_status(&started.session_id);
+        let frames = capture_frames(&started.session_id).unwrap_or_default();
+        let n = frames.len();
+        let slice = &frames[n.saturating_sub(48)..];
+        let conns = list_connections(&ConnFilter::default()).unwrap_or_default();
+        let owners = attr_owners_from_conns(slice, &conns);
+        match detect_new_frames(slice, &rules, &owners, &mut seen) {
+            Ok(alerts) if !alerts.is_empty() => {
+                crate::net_ips::after_detect(&alerts);
+                if json {
+                    println!("{}", serde_json::to_string(&json!({"alerts": alerts})).unwrap());
+                } else {
+                    for a in &alerts {
+                        println!("sid={} action={} {}", a.sid, a.action, a.msg);
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("error: {e}");
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(750));
+    }
+    let _ = capture_stop(&started.session_id);
+    ExitCode::SUCCESS
+}
+
 fn cmd_detect(args: &[String], json: bool) -> ExitCode {
     let (rules, rules_path) = match resolve_detect_rules(opt(args, "rules").as_deref()) {
         Ok(v) => v,
@@ -401,6 +595,7 @@ fn cmd_detect(args: &[String], json: bool) -> ExitCode {
         match detect_capture_file(std::path::Path::new(&pcap), &rules, &[]) {
             Ok(alerts) => {
                 ALERT_INDEX.lock().unwrap().clone_from(&alerts);
+                crate::net_ips::after_detect(&alerts);
                 print_val(&json!({"alerts": alerts, "rules": rules_path}), json);
                 ExitCode::SUCCESS
             }
@@ -433,6 +628,7 @@ fn cmd_detect(args: &[String], json: bool) -> ExitCode {
         match detect_frames(&frames, &rules, &[]) {
             Ok(alerts) => {
                 ALERT_INDEX.lock().unwrap().clone_from(&alerts);
+                crate::net_ips::after_detect(&alerts);
                 print_val(&json!({"alerts": alerts}), json);
                 ExitCode::SUCCESS
             }
@@ -705,6 +901,7 @@ pub fn mcp_net(tool: &str, args: &Value, mode: AgentMode) -> Result<String, Stri
             }
             let alerts = detect_capture_file(std::path::Path::new(pcap), &rules, &attr)?;
             ALERT_INDEX.lock().unwrap().clone_from(&alerts);
+            crate::net_ips::after_detect(&alerts);
             Ok(serde_json::to_string_pretty(&json!({"alerts": alerts, "rules": rules_path})).unwrap())
         }
         "net_alerts" => {
@@ -751,6 +948,9 @@ pub fn mcp_net(tool: &str, args: &Value, mode: AgentMode) -> Result<String, Stri
             let data = std::fs::read(pcap).map_err(|e| e.to_string())?;
             let piv = extract_pivots(&data);
             Ok(serde_json::to_string_pretty(&piv).unwrap())
+        }
+        name if name.starts_with("net_ips_") || name.starts_with("net_quarantine_") => {
+            crate::net_ips::mcp_ips(name, args)
         }
         "net_job_get" => {
             let id = args

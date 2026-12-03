@@ -1,0 +1,2082 @@
+//! Inspector tool panes, interactive line input, extra dialogs, specialty tools,
+//! and graph/search/decrypt/catalog surfaces for the GPUI shell.
+
+use super::{
+    button, frame, push_lines, scroll, section_head, support, text_line, Dialog, Ink, LastSearch,
+    Shell, Workspace,
+};
+use crate::listing::WalkMode;
+use crate::menu_actions::processor_info;
+use ghidrust_core::{disassemble_range_ex_opts, CommentKind, DisasmMode, Program};
+use gpui::{div, prelude::*, px, rgb, Context, MouseButton, MouseUpEvent, SharedString};
+
+impl Shell {
+    pub(super) fn type_line(&mut self, key: &gpui::Keystroke) {
+        let name = key.key.as_str();
+        if name == "backspace" {
+            self.line.pop();
+            return;
+        }
+        if name == "escape" {
+            self.capture_line = false;
+            return;
+        }
+        if name == "enter" || name == "return" || key.modifiers.control || key.modifiers.platform {
+            return;
+        }
+        if let Some(ch) = &key.key_char {
+            if !key.modifiers.alt {
+                self.line.push_str(ch);
+            }
+        }
+    }
+
+    pub(super) fn submit_captured_line(&mut self) {
+        if self.palette_open {
+            self.run_first_palette_command();
+            return;
+        }
+        if let Some(dialog) = self.dialog {
+            match dialog {
+                Dialog::Bookmark => self.act("bm-note"),
+                Dialog::Equate => self.act("equate-apply"),
+                Dialog::ApplyType => self.act("type-apply"),
+                Dialog::Launch => self.act("dbg-launch-args"),
+                _ => {}
+            }
+            return;
+        }
+        if self.workspace == Workspace::Reverse && self.tool.is_empty() {
+            self.nav_filter = self.line.trim().to_string();
+            return;
+        }
+        if self.workspace == Workspace::Defend {
+            match self.network.active_tab {
+                crate::network::NetworkPane::Connections => {
+                    self.network.conn_filter_query = self.line.trim().to_string();
+                }
+                crate::network::NetworkPane::Dig => {
+                    self.act("dig-host");
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.workspace == Workspace::Debug {
+            use crate::debugger::DebuggerPane;
+            match self.debugger.active_tab {
+                DebuggerPane::Targets => self.act("dbg-attach"),
+                DebuggerPane::MemoryBytes => self.act("dbg-read"),
+                DebuggerPane::Breakpoints => self.act("dbg-bp"),
+                DebuggerPane::Watches => self.act("dbg-watch"),
+                DebuggerPane::Registers => self.act("dbg-reg"),
+                DebuggerPane::DebuggerConsole => self.act("dbg-console"),
+                _ => {}
+            }
+            return;
+        }
+        if self.workspace == Workspace::Settings && self.settings_page == "Layouts" {
+            self.act("layout-save");
+            return;
+        }
+        match self.tool.as_str() {
+            "search" => match self.last_search {
+                Some(LastSearch::Memory) => self.act("search-memory"),
+                Some(LastSearch::Scalars) => self.act("search-scalars"),
+                Some(LastSearch::Insn) => self.act("search-insn"),
+                _ => self.act("search-text"),
+            },
+            "symbols" => self.act("sym-filter"),
+            "memory" => self.act("memmap.add"),
+            "python" => self.act("repl.run"),
+            "tags" => self.act("tags.add"),
+            "rename" => self.act("listing.ctx.rename"),
+            "registers" => self.act("reg.set_value"),
+            "decrypt" => self.act("recipe-bake"),
+            _ => {}
+        }
+    }
+
+    pub(super) fn line_input_row(
+        &mut self,
+        id: &'static str,
+        placeholder: &'static str,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let focused = self.capture_line;
+        let empty = self.line.is_empty();
+        let shown = if empty {
+            if focused {
+                format!("{placeholder}|")
+            } else {
+                placeholder.to_string()
+            }
+        } else if focused {
+            format!("{}|", self.line)
+        } else {
+            self.line.clone()
+        };
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(6.))
+            .child(
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(crate::gpui_layout::DESKTOP_RADIUS))
+                    .bg(rgb(ink.surface))
+                    .border_1()
+                    .border_color(rgb(if focused { ink.primary } else { ink.outline_strong }))
+                    .cursor(gpui::CursorStyle::IBeam)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(crate::gpui_layout::DESKTOP_MENU))
+                    .text_color(rgb(if empty { ink.variant } else { ink.on_surface }))
+                    .child(shown)
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                            this.capture_line = true;
+                            this.focus.focus(window);
+                            cx.notify();
+                        }),
+                    ),
+            );
+        if !empty {
+            row = row.child(frame::compact_action(
+                SharedString::from(format!("{id}-clear")),
+                "Clear",
+                ink,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.line.clear();
+                    cx.notify();
+                }),
+            ));
+        }
+        row.into_any_element()
+    }
+
+    pub(super) fn tool_view(&mut self, ink: Ink, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.program.is_some() {
+            self.ensure_pane_cache();
+        }
+        let close_btn = div()
+            .id("tool-back")
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(28.))
+            .px(px(10.))
+            .rounded(px(crate::gpui_layout::DESKTOP_RADIUS))
+            .bg(rgb(ink.surface))
+            .border_1()
+            .border_color(rgb(ink.outline_strong))
+            .cursor(gpui::CursorStyle::PointingHand)
+            .text_size(px(crate::gpui_layout::DESKTOP_MENU))
+            .text_color(rgb(ink.on_surface))
+            .hover(|style| style.bg(rgb(ink.hover)))
+            .child(crate::gpui_icons::glyph_sized(
+                crate::gpui_icons::Glyph::Close,
+                14.,
+                ink.variant,
+            ))
+            .child("Close")
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.tool.clear();
+                    this.palette_open = false;
+                    this.workspace = if this.program.is_some() {
+                        Workspace::Reverse
+                    } else {
+                        Workspace::Project
+                    };
+                    this.note("Closed");
+                    cx.notify();
+                }),
+            );
+        let input_box = self.line_input_row(
+            "tool-line-input",
+            "Click here to type input (address, pattern, filter, command)…",
+            ink,
+            cx,
+        );
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .min_h(px(crate::gpui_layout::DESKTOP_BAR_H))
+            .px(px(12.))
+            .gap(px(8.))
+            .bg(rgb(ink.container))
+            .border_b_1()
+            .border_color(rgb(ink.outline))
+            .child(close_btn)
+            .child(div().flex_1().child(input_box))
+            .into_any_element();
+
+        let mut rows = Vec::new();
+        let tool = self.tool.clone();
+        match tool.as_str() {
+            "providers" => self.append_providers_pane(&mut rows, ink, cx),
+            "search" => self.append_search_pane(&mut rows, ink, cx),
+            "decrypt" => self.append_decrypt_pane(&mut rows, ink, cx),
+            "specialty" => self.append_specialty_pane(&mut rows, ink, cx),
+            "program" => self.append_program_tree(&mut rows, ink, cx),
+            "symbol" => self.append_symbol_tree_pane(&mut rows, ink, cx),
+            "entropy" => self.append_entropy_pane(&mut rows, ink, cx),
+            "relocations" => self.append_reloc_pane(&mut rows, ink, cx),
+            "tags" => self.append_tag_pane(&mut rows, ink, cx),
+            "strings" => self.append_string_panes(&mut rows, ink, cx, "strings"),
+            "data" => self.append_string_panes(&mut rows, ink, cx, "data"),
+            "bytes" => self.append_bytes_pane(&mut rows, ink, cx),
+            "equates" => self.append_equate_pane(&mut rows, ink, cx),
+            "comments" => self.append_comment_pane(&mut rows, ink, cx),
+            "registers" => self.append_register_pane(&mut rows, ink, cx),
+            "editor" => self.append_editor_pane(&mut rows, ink, cx),
+            "python" => self.append_python_pane(&mut rows, ink, cx),
+            "external" => self.append_external_pane(&mut rows, ink, cx),
+            "preview" => self.append_preview_pane(&mut rows, ink, cx),
+            "scripts" => self.append_scripts_pane(&mut rows, ink, cx),
+            "il2cpp" => self.append_il2cpp_method_pane(&mut rows, ink, cx),
+            "rename" => self.append_rename_pane(&mut rows, ink, cx),
+            "overview" => self.append_overview(&mut rows, ink, cx),
+            "types" => self.append_data_types(&mut rows, ink, cx),
+            "bookmarks" => self.append_bookmarks(&mut rows, ink, cx),
+            "memory" => self.append_memory_map(&mut rows, ink, cx),
+            "symbols" => self.append_symbol_table(&mut rows, ink, cx),
+            "graph" => self.append_reverse_tools(&mut rows, ink, cx),
+            _ => self.append_clickable_hits(&mut rows, ink, cx, "No results"),
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .size_full()
+            .bg(rgb(ink.container))
+            .child(header)
+            .child(scroll("tool-scroll", rows))
+            .into_any_element()
+    }
+
+    fn append_providers_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        let groups: &[(&str, &[(&str, &str)])] = &[
+            (
+                "Program & Navigation",
+                &[
+                    ("overview.show", "Overview"),
+                    ("chrome.nav.memory_map", "Memory Map"),
+                    ("chrome.nav.symbol_table", "Symbol Table"),
+                    ("chrome.nav.bookmarks", "Bookmarks"),
+                    ("dtm.show", "Data Type Manager"),
+                    ("pane.pane_dtpreview", "Data Type Preview"),
+                    ("pane.pane_defined_strings", "Defined Strings"),
+                    ("pane.pane_defined_data", "Defined Data"),
+                    ("pane.pane_bytes", "Bytes"),
+                    ("pane.pane_entropy", "Entropy"),
+                    ("pane.pane_relocations", "Relocation Table"),
+                    ("pane.pane_external_programs", "External Programs"),
+                    ("pane.pane_comments", "Comments"),
+                    ("pane.pane_equates", "Equates Table"),
+                    ("pane.pane_fn_tags", "Function Tags"),
+                    ("pane.pane_register_manager", "Register Manager"),
+                    ("listing.ctx.rename", "Rename / Edit Signature"),
+                ],
+            ),
+            (
+                "Search, Crypto & Graphs",
+                &[
+                    ("search.memory", "Search Memory & Program Text"),
+                    ("search.decrypt", "Decrypt & Crypto Recipe"),
+                    ("graph.fn", "Function Graph"),
+                    ("graph.call", "Call Graph"),
+                    ("graph.trees", "Call Trees"),
+                    ("graph.data", "Data References"),
+                    ("tools.checksum", "Checksum Generator"),
+                ],
+            ),
+            (
+                "Scripts & Specialty",
+                &[
+                    ("pane.pane_text_editor", "Text Editor"),
+                    ("pane.pane_python", "Python REPL"),
+                    ("pane.pane_script_manager", "Script Manager"),
+                    ("pane.pane_il2cpp_methods", "IL2CPP Methods"),
+                    ("pane.pane_il2cpp_metadata", "IL2CPP / Unity / Install / Artifacts"),
+                ],
+            ),
+        ];
+        for (group, entries) in groups {
+            rows.push(section_head(group, ink));
+            let mut btns = Vec::new();
+            for (action_id, label) in *entries {
+                let id_str = action_id.to_string();
+                btns.push(frame::compact_action(
+                    SharedString::from(format!("prov-{action_id}")),
+                    *label,
+                    ink,
+                    false,
+                    cx.listener(move |_this, _: &MouseUpEvent, window, cx| {
+                        let id_str = id_str.clone();
+                        cx.defer_in(window, move |this, _, cx| {
+                            this.run_menu(&id_str);
+                            cx.notify();
+                        });
+                    }),
+                ));
+            }
+            rows.push(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .children(btns)
+                    .into_any_element(),
+            );
+        }
+    }
+
+    fn append_search_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Search Tools", ink));
+        let last_lbl = match self.last_search {
+            Some(LastSearch::Memory) => "memory",
+            Some(LastSearch::Text) => "text",
+            Some(LastSearch::Scalars) => "scalars",
+            Some(LastSearch::Insn) => "instructions",
+            None => "none",
+        };
+        rows.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::compact_action(
+                    "search-case",
+                    if self.search_case {
+                        "Case: insensitive"
+                    } else {
+                        "Case: sensitive"
+                    },
+                    ink,
+                    self.search_case,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("search-case");
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    div()
+                        .text_size(px(crate::gpui_layout::DESKTOP_LABEL))
+                        .text_color(rgb(ink.variant))
+                        .child(format!(
+                            "Last: {last_lbl} · Hex bytes for Memory, text for Program text, `min max` for Scalars"
+                        )),
+                )
+                .into_any_element(),
+        );
+        let commands: &[(&str, &str)] = &[
+            ("search-memory", "Search memory"),
+            ("search-text", "Search program text"),
+            ("search-strings", "For Strings"),
+            ("search-crypt", "Crypto Constants"),
+            ("search-recovered", "Recovered Strings"),
+            ("search-caps", "Crypto Capabilities"),
+            ("search-decrypt", "Decrypt…"),
+            ("search-scalars", "For Scalars"),
+            ("search-tables", "Address Tables"),
+            ("search-insn", "Instruction Patterns"),
+            ("search-xrefs", "Direct References"),
+            ("search-match", "Matching Instructions"),
+            ("search-repeat", "Repeat Search"),
+        ];
+        let mut btns = Vec::new();
+        for (id, label) in commands {
+            let id = *id;
+            btns.push(frame::compact_action(
+                id,
+                *label,
+                ink,
+                false,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.act(id);
+                    cx.notify();
+                }),
+            ));
+        }
+        rows.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(6.))
+                .children(btns)
+                .into_any_element(),
+        );
+        rows.push(section_head(
+            &format!("Results ({})", self.hits.len()),
+            ink,
+        ));
+        self.append_clickable_hits(rows, ink, cx, "No search results — type a query above and click a search button.");
+    }
+
+    fn append_decrypt_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        self.append_recipe(rows, ink, cx);
+        rows.push(section_head("Decrypt Output", ink));
+        self.append_clickable_hits(rows, ink, cx, "Run a cipher preset or Bake a recipe above.");
+    }
+
+    fn append_specialty_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("IL2CPP, Unity & Inventory", ink));
+        rows.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(8.))
+                .child(frame::compact_action(
+                    "il2cpp-stubs",
+                    "IL2CPP stubs",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("il2cpp-stubs");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "il2cpp-icalls",
+                    "IL2CPP icalls",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("il2cpp-icalls");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "il2cpp-touch",
+                    "IL2CPP touch map…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.run_touch_map();
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "unity-inv",
+                    "Unity inventory…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.run_unity_inventory();
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "install-scan",
+                    "Scan install tree…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.run_install_scan(false);
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "fs-list",
+                    "List folder…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.run_install_scan(true);
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "artifacts",
+                    "Artifacts",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("artifacts");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "checksum",
+                    "Checksum",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("checksum");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        self.append_specialty_more(rows, ink, cx);
+        rows.push(section_head("Output", ink));
+        self.append_clickable_hits(rows, ink, cx, "No specialty results");
+    }
+
+    fn append_scripts_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Script Manager", ink));
+        push_act(rows, "script.run", "Run script name from line", ink, cx);
+        for entry in crate::scripts::builtin_catalog().into_iter().take(40) {
+            let name = entry.name.clone();
+            let label = format!("Run {} · {}", entry.category, entry.name);
+            rows.push(button(
+                SharedString::from(format!("script-cat-{name}")),
+                label,
+                ink,
+                false,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.act(&format!("script-{name}"));
+                    cx.notify();
+                }),
+            ));
+        }
+        if !self.hits.is_empty() {
+            rows.push(section_head("Script Output", ink));
+            push_lines(rows, ink, &self.hits, "");
+        }
+    }
+
+    fn append_clickable_hits(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+        empty: &str,
+    ) {
+        if self.hits.is_empty() {
+            rows.push(support(empty.to_string(), ink));
+            return;
+        }
+        for (i, hit) in self.hits.iter().take(100).cloned().enumerate() {
+            if let Some(va) = parse_leading_va(&hit) {
+                rows.push(button(
+                    SharedString::from(format!("hit-{i}")),
+                    hit,
+                    ink,
+                    self.listing_va == Some(va),
+                    cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                        this.focus_listing(va, format!("Go to {va:#x}"));
+                        this.tool.clear();
+                        this.workspace = Workspace::Reverse;
+                        this.capture_line = false;
+                        cx.notify();
+                    }),
+                ));
+            } else {
+                rows.push(text_line(hit, ink));
+            }
+        }
+    }
+
+    pub(super) fn listing_insns(&self, prog: &Program, va: u64) -> Vec<ghidrust_core::Instruction> {
+        let opts = self.decode.to_engine_opts();
+        let n = self.decode.max_insns.clamp(8, 512);
+        let mode = match self.decode.walk_mode {
+            WalkMode::Bounded => DisasmMode::Bounded,
+            WalkMode::Flow => DisasmMode::Flow,
+            WalkMode::Linear => DisasmMode::Linear,
+        };
+        disassemble_range_ex_opts(prog, va, n, self.decode.skip_bad, mode, None, Some(&opts))
+            .map(|res| res.insns)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn show_about(&mut self) {
+        self.act("help-about");
+    }
+
+    pub(super) fn run_touch_map(&mut self) {
+        self.begin_dialog("il2cpp-touch", false, || {
+            rfd::FileDialog::new().pick_file().into_iter().collect()
+        });
+    }
+
+    pub(super) fn run_unity_inventory(&mut self) {
+        self.begin_dialog("unity-inv", false, || {
+            rfd::FileDialog::new().pick_folder().into_iter().collect()
+        });
+    }
+
+    pub(super) fn run_install_scan(&mut self, file_system: bool) {
+        let id = if file_system { "fs-list" } else { "install-scan" };
+        if self.line.trim().is_empty() {
+            self.begin_dialog(id, false, || {
+                rfd::FileDialog::new().pick_folder().into_iter().collect()
+            });
+        } else {
+            self.act(id);
+        }
+    }
+
+    fn cached_overview_lines(&mut self) -> Vec<String> {
+        let Some(key) = self.program.as_ref().map(|prog| {
+            let bytes = prog.blocks.iter().map(|block| block.bytes.len()).sum();
+            (prog.name.clone(), prog.image_base, bytes)
+        }) else {
+            return Vec::new();
+        };
+        if self.overview_key.as_ref() == Some(&key) {
+            return self.overview_lines.clone();
+        }
+        let lines = self
+            .program
+            .as_ref()
+            .map(crate::gpui_click::overview_lines)
+            .unwrap_or_default();
+        self.overview_key = Some(key);
+        self.overview_lines = lines.clone();
+        lines
+    }
+
+    pub(super) fn append_overview(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Overview", ink));
+        if self.program.is_none() {
+            rows.push(button(
+                "overview-show",
+                "Show overview",
+                ink,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.act("overview.show");
+                    cx.notify();
+                }),
+            ));
+            return;
+        }
+        for line in self.cached_overview_lines() {
+            rows.push(text_line(line, ink));
+        }
+    }
+
+    pub(super) fn append_data_types(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Data Type Manager", ink));
+        let selected = self.selected_type.clone();
+        rows.push(text_line(
+            if selected.is_empty() {
+                "Selected: (none)".into()
+            } else {
+                format!("Selected: {selected}")
+            },
+            ink,
+        ));
+        if self.program.is_none() {
+            rows.push(button(
+                "dtm-show",
+                "Show data types",
+                ink,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.act("dtm.show");
+                    cx.notify();
+                }),
+            ));
+            return;
+        }
+        rows.push(
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::filled_compact(
+                    "dtm-apply",
+                    "Apply at cursor",
+                    ink,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("dtm.apply");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        let names = crate::gpui_click::data_type_names(self.program.as_ref().unwrap());
+        for (i, name) in names.into_iter().enumerate() {
+            let hot = selected == name;
+            rows.push(button(
+                SharedString::from(format!("dtm-sel-{i}")),
+                name,
+                ink,
+                hot,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.act(&format!("dtm-sel-{i}"));
+                    cx.notify();
+                }),
+            ));
+        }
+    }
+
+    pub(super) fn append_bookmarks(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Bookmarks", ink));
+        if self.program.is_none() {
+            rows.push(button(
+                "bookmarks-show",
+                "Show bookmarks",
+                ink,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.act("chrome.nav.bookmarks");
+                    cx.notify();
+                }),
+            ));
+            return;
+        }
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::filled_compact(
+                    "bookmarks-add",
+                    "Add at cursor",
+                    ink,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("bookmarks.add");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "bookmarks-open-dlg",
+                    "Bookmark dialog…",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("open-bookmark");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        let marks: Vec<(u64, usize, &'static str, String)> = self
+            .program
+            .as_ref()
+            .map(|prog| {
+                let mut list: Vec<(u64, usize, &'static str, String)> = prog
+                    .edits
+                    .comments
+                    .iter()
+                    .map(|((va, kind), text)| {
+                        (
+                            *va,
+                            crate::gpui_panes::comment_kind_index(*kind),
+                            kind.label(),
+                            text.clone(),
+                        )
+                    })
+                    .collect();
+                list.sort_by_key(|(va, idx, _, _)| (*va, *idx));
+                list
+            })
+            .unwrap_or_default();
+        if marks.is_empty() {
+            rows.push(support("No bookmarks — click Add at cursor.", ink));
+            return;
+        }
+        for (i, (va, kind_idx, kind, text)) in marks.into_iter().take(80).enumerate() {
+            let hot = self.listing_va == Some(va);
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(button(
+                                SharedString::from(format!("bm-go-{i}-{va:x}")),
+                                format!("{va:#x}  [{kind}]  {text}"),
+                                ink,
+                                hot,
+                                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                                    this.act(&format!("bm-go-{va:x}"));
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(frame::compact_action(
+                        SharedString::from(format!("bm-del-{va:x}-{kind_idx}")),
+                        "Delete",
+                        ink,
+                        false,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            this.act(&format!("bm-del-{va:x}-{kind_idx}"));
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+    }
+
+    pub(super) fn append_memory_map(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Memory Map", ink));
+        rows.push(support("Add block line: `name va size [R] [W] [X]` (e.g. `scratch 0x405000 0x100 RW`)", ink));
+        rows.push(
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::filled_compact(
+                    "memmap-add",
+                    "Add block",
+                    ink,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("memmap.add");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        let blocks: Vec<(usize, String, u64, u64, bool, bool, bool)> = self
+            .program
+            .as_ref()
+            .map(|prog| {
+                prog.blocks
+                    .iter()
+                    .take(40)
+                    .enumerate()
+                    .map(|(i, block)| {
+                        (
+                            i,
+                            block.name.clone(),
+                            block.va,
+                            block.size,
+                            block.readable,
+                            block.writable,
+                            block.executable,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.program.is_none() {
+            rows.push(button(
+                "memmap-open",
+                "Show memory map",
+                ink,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.act("chrome.nav.memory_map");
+                    cx.notify();
+                }),
+            ));
+            return;
+        }
+        if blocks.is_empty() {
+            rows.push(support("No blocks", ink));
+        }
+        for (i, name, va, size, r, w, x) in blocks {
+            let end = va.saturating_add(size);
+            rows.push(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(rgb(ink.outline))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family("Consolas")
+                            .text_size(px(crate::gpui_layout::DESKTOP_LABEL))
+                            .text_color(rgb(ink.on_surface))
+                            .child(format!(
+                                "{name}  {va:#x}–{end:#x}  len {size:#x}  {}{}{}",
+                                if r { "R" } else { "-" },
+                                if w { "W" } else { "-" },
+                                if x { "X" } else { "-" },
+                            )),
+                    )
+                    .child(frame::compact_action(
+                        SharedString::from(format!("memmap-go-{i}")),
+                        format!("Go {va:#x}"),
+                        ink,
+                        self.listing_va == Some(va),
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            this.act(&format!("memmap-go-{i}"));
+                            cx.notify();
+                        }),
+                    ))
+                    .child(frame::compact_action(
+                        SharedString::from(format!("memmap-r-{i}")),
+                        "R",
+                        ink,
+                        r,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            this.act(&format!("memmap-r-{i}"));
+                            cx.notify();
+                        }),
+                    ))
+                    .child(frame::compact_action(
+                        SharedString::from(format!("memmap-w-{i}")),
+                        "W",
+                        ink,
+                        w,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            this.act(&format!("memmap-w-{i}"));
+                            cx.notify();
+                        }),
+                    ))
+                    .child(frame::compact_action(
+                        SharedString::from(format!("memmap-x-{i}")),
+                        "X",
+                        ink,
+                        x,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            this.act(&format!("memmap-x-{i}"));
+                            cx.notify();
+                        }),
+                    ))
+                    .child(frame::compact_action(
+                        SharedString::from(format!("memmap-del-{i}")),
+                        "Delete",
+                        ink,
+                        false,
+                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                            this.act(&format!("memmap-del-{i}"));
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+    }
+
+    pub(super) fn append_symbol_table(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Symbol Table", ink));
+        let filter = self.line.clone();
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::compact_action(
+                    "sym-filter",
+                    "Apply filter",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("sym-filter");
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    div()
+                        .text_size(px(crate::gpui_layout::DESKTOP_LABEL))
+                        .text_color(rgb(ink.variant))
+                        .child(if filter.trim().is_empty() {
+                            "Showing all symbols".to_string()
+                        } else {
+                            format!("Filter: {filter}")
+                        }),
+                )
+                .into_any_element(),
+        );
+        let symbols = self
+            .program
+            .as_ref()
+            .map(|prog| crate::gpui_click::symbol_rows(prog, &filter))
+            .unwrap_or_default();
+        if self.program.is_none() {
+            rows.push(button(
+                "sym-open",
+                "Show symbol table",
+                ink,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.act("chrome.nav.symbol_table");
+                    cx.notify();
+                }),
+            ));
+            return;
+        }
+        if symbols.is_empty() {
+            rows.push(support("No symbols", ink));
+        }
+        for (i, (va, name, kind)) in symbols.into_iter().take(80).enumerate() {
+            rows.push(button(
+                SharedString::from(format!("sym-go-{va:x}-{i}")),
+                format!("{va:#x}  {name}  ({kind})"),
+                ink,
+                self.listing_va == Some(va),
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.act(&format!("sym-go-{va:x}-{i}"));
+                    cx.notify();
+                }),
+            ));
+        }
+    }
+
+    pub(super) fn append_reverse_tools(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Graphs", ink));
+        rows.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::compact_action(
+                    "graph-fn",
+                    "Function graph",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("graph-fn");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "graph-call",
+                    "Call graph",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("graph-call");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "graph-in",
+                    "Incoming calls",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("graph-in");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "graph-out",
+                    "Outgoing calls",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("graph-out");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "graph-data",
+                    "Data references",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("graph-data");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        self.append_graph_canvas(rows, ink, cx);
+        self.append_clickable_hits(rows, ink, cx, "");
+    }
+
+    pub(super) fn fill_extra_dialog(
+        &mut self,
+        dialog: Dialog,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = match dialog {
+            Dialog::Bookmark => "Optional bookmark note…",
+            Dialog::Equate => "Equate: `name value` (e.g. FLAG_OK 0x1)…",
+            Dialog::ApplyType => "Type name (e.g. uint32_t, char*, HANDLE)…",
+            _ => "Type parameter…",
+        };
+        if matches!(dialog, Dialog::Bookmark | Dialog::Equate | Dialog::ApplyType) {
+            rows.push(self.line_input_row("dlg-line", placeholder, ink, cx));
+        }
+        match dialog {
+            Dialog::Bookmark => self.bookmark_rows(rows, ink, cx),
+            Dialog::Equate => self.equate_rows(rows, ink, cx),
+            Dialog::Processor => self.processor_rows(rows, ink),
+            Dialog::Decode => self.decode_rows(rows, ink, cx),
+            Dialog::Gpu => self.gpu_rows(rows, ink, cx),
+            Dialog::ApplyType => self.apply_type_rows(rows, ink, cx),
+            _ => {}
+        }
+    }
+
+    fn bookmark_rows(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        for (id, label, _kind) in [
+            ("bm-note", "Note", CommentKind::Plate),
+            ("bm-info", "Info", CommentKind::Pre),
+            ("bm-analysis", "Analysis", CommentKind::Post),
+            ("bm-error", "Error", CommentKind::Eol),
+            ("bm-warning", "Warning", CommentKind::Repeatable),
+        ] {
+            rows.push(button(
+                id,
+                label,
+                ink,
+                false,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.act(id);
+                    cx.notify();
+                }),
+            ));
+        }
+    }
+
+    fn equate_rows(&mut self, rows: &mut Vec<gpui::AnyElement>, ink: Ink, cx: &mut Context<Self>) {
+        rows.push(support("Format: `name value`", ink));
+        rows.push(button(
+            "equate-apply",
+            "Apply",
+            ink,
+            false,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("equate-apply");
+                cx.notify();
+            }),
+        ));
+    }
+
+    fn processor_rows(&mut self, rows: &mut Vec<gpui::AnyElement>, ink: Ink) {
+        if self.program.is_none() {
+            rows.push(support("No program open", ink));
+            return;
+        }
+        let info = processor_info(self.program.as_ref().unwrap());
+        rows.push(text_line(info.language, ink));
+        rows.push(text_line(info.compiler, ink));
+        rows.push(text_line(
+            format!(
+                "{} base {:#x} entry {:?} {} ptr {}",
+                info.format, info.image_base, info.entry, info.endian, info.pointer_size
+            ),
+            ink,
+        ));
+        rows.push(text_line(info.notes, ink));
+    }
+
+    fn decode_rows(&mut self, rows: &mut Vec<gpui::AnyElement>, ink: Ink, cx: &mut Context<Self>) {
+        rows.push(text_line(
+            format!(
+                "skip_bad {} · detail_real {} · unsigned {} · offset branch {} · max {}",
+                self.decode.skip_bad,
+                self.decode.detail_real,
+                self.decode.unsigned_imm,
+                self.decode.only_offset_branch,
+                self.decode.max_insns
+            ),
+            ink,
+        ));
+        rows.push(button(
+            "dec-skip",
+            "Skip bad bytes",
+            ink,
+            self.decode.skip_bad,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("dec-skip");
+                cx.notify();
+            }),
+        ));
+        rows.push(button(
+            "dec-detail",
+            "Detail real",
+            ink,
+            self.decode.detail_real,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("dec-detail");
+                cx.notify();
+            }),
+        ));
+        rows.push(button(
+            "dec-unsigned",
+            "Unsigned immediates",
+            ink,
+            self.decode.unsigned_imm,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("dec-unsigned");
+                cx.notify();
+            }),
+        ));
+        rows.push(button(
+            "dec-branch",
+            "Only offset branch targets",
+            ink,
+            self.decode.only_offset_branch,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("dec-branch");
+                cx.notify();
+            }),
+        ));
+        rows.push(button(
+            "dec-lit-clear",
+            "Clear litbase",
+            ink,
+            false,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("dec-lit-clear");
+                cx.notify();
+            }),
+        ));
+        for mode in WalkMode::ALL {
+            let lbl = mode.label();
+            rows.push(button(
+                lbl,
+                lbl,
+                ink,
+                self.decode.walk_mode == mode,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    this.act(lbl);
+                    cx.notify();
+                }),
+            ));
+        }
+        rows.push(button(
+            "dec-apply",
+            "Apply",
+            ink,
+            false,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("dec-apply");
+                cx.notify();
+            }),
+        ));
+    }
+
+    fn gpu_rows(&mut self, rows: &mut Vec<gpui::AnyElement>, ink: Ink, cx: &mut Context<Self>) {
+        rows.push(button(
+            "gpu-run",
+            "Resolve + Decompile",
+            ink,
+            false,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("gpu-run");
+                cx.notify();
+            }),
+        ));
+        rows.push(button(
+            "stage0",
+            "Stage-0",
+            ink,
+            false,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("stage0");
+                cx.notify();
+            }),
+        ));
+        rows.push(button(
+            "stage1",
+            "Stage-1",
+            ink,
+            false,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("stage1");
+                cx.notify();
+            }),
+        ));
+    }
+
+    fn apply_type_rows(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(support("Enter type name above and click Apply.", ink));
+        rows.push(button(
+            "type-apply",
+            "Apply",
+            ink,
+            false,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.act("type-apply");
+                cx.notify();
+            }),
+        ));
+    }
+
+    fn ensure_pane_cache(&mut self) {
+        let Some(key) = self.program.as_ref().map(|prog| {
+            let bytes = prog.blocks.iter().map(|block| block.bytes.len()).sum();
+            (prog.name.clone(), prog.image_base, bytes)
+        }) else {
+            return;
+        };
+        if self.pane_cache_key.as_ref() == Some(&key) {
+            return;
+        }
+        let prog = self.program.as_ref().unwrap();
+        self.cached_entropy = crate::gpui_panes::entropy_lines(prog);
+        self.cached_relocs = crate::gpui_panes::relocation_lines(prog);
+        self.cached_strings = crate::gpui_panes::defined_string_lines(prog);
+        self.cached_data = crate::gpui_panes::defined_data_lines(prog);
+        self.pane_cache_key = Some(key);
+    }
+
+    pub(super) fn open_text_file(&mut self) {
+        self.begin_dialog("text.open", false, || {
+            rfd::FileDialog::new()
+                .add_filter("Scripts", &["py", "rs", "txt", "md", "json", "toml"])
+                .pick_file()
+                .into_iter()
+                .collect()
+        });
+    }
+
+    pub(super) fn save_text_as(&mut self) {
+        self.begin_dialog("text.save_as", false, || {
+            rfd::FileDialog::new().save_file().into_iter().collect()
+        });
+    }
+
+    fn append_program_tree(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Program Trees", ink));
+        let Some(lines) = self.program.as_ref().map(crate::gpui_panes::program_tree_lines) else {
+            push_act(rows, "pane.pane_program_tree_win", "Show program tree", ink, cx);
+            return;
+        };
+        push_pane_lines(rows, &lines, "ptree-go", ink, self.listing_va, cx);
+    }
+
+    fn append_symbol_tree_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Symbol Tree", ink));
+        let Some(lines) = self.program.as_ref().map(crate::gpui_panes::symbol_tree_lines) else {
+            push_act(rows, "pane.pane_symbol_tree_win", "Show symbol tree", ink, cx);
+            return;
+        };
+        push_pane_lines(rows, &lines, "symtree-go", ink, self.listing_va, cx);
+    }
+
+    fn append_entropy_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Entropy", ink));
+        if self.program.is_none() {
+            push_act(rows, "pane.pane_entropy", "Show entropy", ink, cx);
+            return;
+        }
+        let lines = self.cached_entropy.clone();
+        push_pane_lines(rows, &lines, "entropy-go", ink, self.listing_va, cx);
+    }
+
+    fn append_reloc_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Relocation Table", ink));
+        if self.program.is_none() {
+            push_act(rows, "pane.pane_relocations", "Show relocations", ink, cx);
+            return;
+        }
+        let lines = self.cached_relocs.clone();
+        push_pane_lines(rows, &lines, "reloc-go", ink, self.listing_va, cx);
+    }
+
+    fn append_tag_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Function Tags", ink));
+        let Some(view) = self
+            .program
+            .as_ref()
+            .map(|prog| crate::gpui_panes::tag_view(prog, self.listing_va))
+        else {
+            push_act(rows, "pane.pane_fn_tags", "Show function tags", ink, cx);
+            return;
+        };
+        let at = view.entry.map(|va| format!(" {va:#x}")).unwrap_or_default();
+        rows.push(text_line(format!("Function: {}{at}", view.label), ink));
+        if view.assigned.is_empty() {
+            rows.push(support("No tags on this function", ink));
+        }
+        for (i, tag) in view.assigned.iter().take(24).enumerate() {
+            rows.push(text_line(tag.clone(), ink));
+            push_act(rows, format!("tag-rm-{i}"), format!("Remove {tag}"), ink, cx);
+        }
+        push_act(rows, "tags.add", "Add tag from line", ink, cx);
+        if view.all.is_empty() {
+            rows.push(support("No tags", ink));
+        }
+        for (i, (tag, n)) in view.all.iter().take(24).enumerate() {
+            rows.push(text_line(format!("{tag} · {n}"), ink));
+            push_act(rows, format!("tag-use-{i}"), format!("Add {tag}"), ink, cx);
+            push_act(rows, format!("tag-del-{i}"), format!("Delete {tag}"), ink, cx);
+        }
+    }
+
+    fn append_string_panes(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+        section: &str,
+    ) {
+        if section == "strings" || section == "both" {
+            rows.push(section_head("Defined Strings", ink));
+            if self.program.is_none() {
+                push_act(rows, "pane.pane_defined_strings", "Show defined strings", ink, cx);
+            } else {
+                let strings = self.cached_strings.clone();
+                push_pane_lines(rows, &strings, "dstr-go", ink, self.listing_va, cx);
+            }
+        }
+        if section == "data" || section == "both" {
+            rows.push(section_head("Defined Data", ink));
+            if self.program.is_none() {
+                push_act(rows, "pane.pane_defined_data", "Show defined data", ink, cx);
+            } else {
+                let data = self.cached_data.clone();
+                push_pane_lines(rows, &data, "ddata-go", ink, self.listing_va, cx);
+            }
+        }
+    }
+
+    fn append_bytes_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Bytes", ink));
+        if self.program.is_none() {
+            push_act(rows, "pane.pane_bytes", "Show bytes", ink, cx);
+            return;
+        }
+        let follow = self.bytes_follow;
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::compact_action(
+                    "bytes.follow",
+                    if follow { "Follow cursor: on" } else { "Follow cursor: off" },
+                    ink,
+                    follow,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("bytes.follow");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        let va = if follow {
+            self.listing_va
+        } else {
+            self.bytes_anchor.or(self.listing_va)
+        };
+        let Some(va) = va else {
+            rows.push(support("No cursor", ink));
+            return;
+        };
+        let lines = self
+            .program
+            .as_ref()
+            .map(|prog| crate::gpui_panes::byte_lines(prog, va))
+            .unwrap_or_default();
+        if lines.is_empty() {
+            rows.push(support(format!("No bytes at {va:#x}"), ink));
+            return;
+        }
+        for line in lines {
+            rows.push(text_line(line, ink));
+        }
+        push_act(rows, format!("bytes-go-0-{va:x}"), format!("Go to {va:#x}"), ink, cx);
+    }
+
+    fn append_equate_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Equates Table", ink));
+        let Some(table) = self.program.as_ref().map(crate::gpui_panes::equate_rows) else {
+            push_act(rows, "pane.pane_equates", "Show equates", ink, cx);
+            return;
+        };
+        push_act(rows, "equates.add_cursor", "Add equate at cursor", ink, cx);
+        if table.is_empty() {
+            rows.push(support("No equates", ink));
+            return;
+        }
+        for (i, row) in table.into_iter().enumerate() {
+            rows.push(text_line(
+                format!("{} {:#x} {} refs", row.name, row.value, row.count),
+                ink,
+            ));
+            if let Some(va) = row.va {
+                push_act(rows, format!("eq-go-{i}-{va:x}"), format!("Go {va:#x}"), ink, cx);
+                push_act(rows, format!("eq-del-{va:x}-{}", row.op), "Delete equate", ink, cx);
+            }
+        }
+    }
+
+    fn append_external_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("External Programs", ink));
+        let Some(lines) = self.program.as_ref().map(crate::gpui_panes::external_lines) else {
+            push_act(rows, "pane.pane_external_programs", "Show external programs", ink, cx);
+            return;
+        };
+        push_pane_lines(rows, &lines, "ext-go", ink, self.listing_va, cx);
+    }
+
+    fn append_preview_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Data Type Preview", ink));
+        if self.program.is_none() {
+            push_act(rows, "pane.pane_dtpreview", "Show data type preview", ink, cx);
+            return;
+        }
+        let Some(va) = self.listing_va else {
+            rows.push(support("No cursor", ink));
+            push_act(rows, "pane.pane_dtpreview", "Show data type preview", ink, cx);
+            return;
+        };
+        let lines = self
+            .program
+            .as_ref()
+            .map(|prog| crate::gpui_panes::preview_lines(prog, va))
+            .unwrap_or_default();
+        for line in lines {
+            rows.push(text_line(line, ink));
+        }
+    }
+
+    fn append_comment_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Comments", ink));
+        let Some(prog_rows) = self.program.as_ref().map(|prog| {
+            let mut list: Vec<(u64, usize, String)> = prog
+                .edits
+                .comments
+                .iter()
+                .map(|((va, kind), text)| {
+                    (
+                        *va,
+                        crate::gpui_panes::comment_kind_index(*kind),
+                        format!("{va:#x} {} {text}", kind.label()),
+                    )
+                })
+                .collect();
+            list.sort_by_key(|(va, index, _)| (*va, *index));
+            list.truncate(24);
+            list
+        }) else {
+            push_act(rows, "pane.pane_comments", "Show comments", ink, cx);
+            return;
+        };
+        if prog_rows.is_empty() {
+            rows.push(support("No comments", ink));
+            return;
+        }
+        for (i, (va, index, text)) in prog_rows.into_iter().enumerate() {
+            push_act(rows, format!("cmt-go-{i}-{va:x}"), text, ink, cx);
+            push_act(rows, format!("cmt-del-{va:x}-{index}"), "Delete comment", ink, cx);
+        }
+    }
+
+    fn append_register_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Register Manager", ink));
+        if self.program.is_none() {
+            push_act(rows, "pane.pane_register_manager", "Show registers", ink, cx);
+            return;
+        }
+        if self.debugger.session.is_some() {
+            rows.push(support(
+                "Live debug session — register values are not written",
+                ink,
+            ));
+        }
+        rows.push(support("Line format: `name value` (e.g. `rax 0x10`)", ink));
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::compact_action(
+                    "reg.set_value",
+                    "Set value",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("reg.set_value");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "reg.clear",
+                    "Clear value",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("reg.clear");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        for name in crate::gpui_panes::register_lattice() {
+            rows.push(text_line(name, ink));
+        }
+        let values: Vec<String> = self
+            .program
+            .as_ref()
+            .map(|prog| {
+                prog.edits
+                    .register_values
+                    .iter()
+                    .map(|(name, value)| format!("{name} = {value}"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for value in values {
+            rows.push(text_line(value, ink));
+        }
+    }
+
+    fn append_editor_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Text Editor", ink));
+        rows.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::compact_action(
+                    "text.new",
+                    "New",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("text.new");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "text-open",
+                    "Open…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.open_text_file();
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "text.save",
+                    "Save",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("text.save");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "text-save-as",
+                    "Save As…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.save_text_as();
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "text.close",
+                    "Close Tab",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("text.close");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "text.body",
+                    "Use line as body",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("text.body");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        if self.editor.tabs.is_empty() {
+            rows.push(support("No files open", ink));
+        } else {
+            let active = self.editor.active.min(self.editor.tabs.len() - 1);
+            for (i, tab) in self.editor.tabs.iter().enumerate() {
+                let mark = if tab.dirty { "*" } else { "" };
+                let prefix = if i == active { "active · " } else { "" };
+                rows.push(text_line(format!("{prefix}{}{mark}", tab.title), ink));
+            }
+            let body: Vec<String> = self.editor.tabs[active]
+                .body
+                .lines()
+                .take(16)
+                .map(|line| line.to_string())
+                .collect();
+            if body.is_empty() {
+                rows.push(support("(empty buffer)", ink));
+            }
+            for line in body {
+                rows.push(text_line(line, ink));
+            }
+        }
+    }
+
+    fn append_python_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Python REPL", ink));
+        rows.push(support(
+            "Line format: `tool_name` or `tool_name {json}`. Press Enter or click Run.",
+            ink,
+        ));
+        rows.push(
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::filled_compact(
+                    "repl.run",
+                    "Run",
+                    ink,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("repl.run");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        let transcript: Vec<String> = self
+            .repl
+            .transcript
+            .iter()
+            .rev()
+            .take(24)
+            .map(|line| {
+                if line.prompt {
+                    format!(">>> {}", line.text)
+                } else {
+                    line.text.clone()
+                }
+            })
+            .collect();
+        if transcript.is_empty() {
+            rows.push(support("Python REPL idle", ink));
+        }
+        for line in transcript.into_iter().rev() {
+            rows.push(text_line(line, ink));
+        }
+    }
+
+    fn append_il2cpp_method_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("IL2CPP Methods", ink));
+        rows.push(
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::compact_action(
+                    "il2cpp-load-meta",
+                    "Load global-metadata.dat…",
+                    ink,
+                    false,
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.browse_metadata();
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .into_any_element(),
+        );
+        if self.il2cpp_methods.is_empty() {
+            rows.push(support("IL2CPP metadata not loaded", ink));
+            return;
+        }
+        let methods = self.il2cpp_methods.clone();
+        rows.push(text_line(format!("{} methods", methods.len()), ink));
+        for line in methods.into_iter().take(60) {
+            rows.push(text_line(line, ink));
+        }
+    }
+
+    fn append_rename_pane(
+        &mut self,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
+        rows.push(section_head("Rename & Function Signature", ink));
+        rows.push(support(
+            "Enter the new symbol name or function signature in the line input above.",
+            ink,
+        ));
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(6.))
+                .child(frame::filled_compact(
+                    "listing.ctx.rename",
+                    "Rename symbol at cursor",
+                    ink,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("listing.ctx.rename");
+                        cx.notify();
+                    }),
+                ))
+                .child(frame::compact_action(
+                    "listing.ctx.signature",
+                    "Set function signature",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("listing.ctx.signature");
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+    }
+}
+
+fn push_act(
+    rows: &mut Vec<gpui::AnyElement>,
+    id: impl Into<String>,
+    label: impl Into<String>,
+    ink: Ink,
+    cx: &mut Context<Shell>,
+) {
+    let id = id.into();
+    let label: String = label.into();
+    let act_id = id.clone();
+    rows.push(button(
+        SharedString::from(id),
+        label,
+        ink,
+        false,
+        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+            this.act(&act_id);
+            cx.notify();
+        }),
+    ));
+}
+
+fn push_pane_lines(
+    rows: &mut Vec<gpui::AnyElement>,
+    lines: &[crate::gpui_panes::PaneLine],
+    id_prefix: &str,
+    ink: Ink,
+    hot_va: Option<u64>,
+    cx: &mut Context<Shell>,
+) {
+    for (i, line) in lines.iter().enumerate() {
+        match line {
+            crate::gpui_panes::PaneLine::Head(text) => {
+                rows.push(section_head(text, ink));
+            }
+            crate::gpui_panes::PaneLine::Note(text) => {
+                rows.push(text_line(text.clone(), ink));
+            }
+            crate::gpui_panes::PaneLine::Jump { va, text } => {
+                let id = format!("{id_prefix}-{i}-{va:x}");
+                let act_id = id.clone();
+                let va = *va;
+                rows.push(button(
+                    SharedString::from(id),
+                    text.clone(),
+                    ink,
+                    hot_va == Some(va),
+                    cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                        this.act(&act_id);
+                        this.tool.clear();
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
+    }
+}
+
+fn parse_va_any(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    if text.is_empty() {
+        return None;
+    }
+    u64::from_str_radix(text, 16).ok()
+}
+
+fn parse_leading_va(text: &str) -> Option<u64> {
+    let token = text.split_whitespace().next()?;
+    if token.starts_with("0x") || token.starts_with("0X") {
+        parse_va_any(token)
+    } else {
+        None
+    }
+}

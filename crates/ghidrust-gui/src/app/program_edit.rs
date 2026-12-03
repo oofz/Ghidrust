@@ -2,12 +2,11 @@
 //!
 //! Extracted per demonolith Wave 6.
 
-use super::{NewTypeKind, GhidrustApp};
+use super::{GhidrustApp, NewTypeKind};
 use crate::events::{GhidrustEvent, MutationKind};
 use ghidrust_core::CommentKind;
 
 impl GhidrustApp {
-
     /// Rename the symbol / function at `va` (persists into `Program::edits`).
     ///
     /// Also mirrors the rename into `Program::analysis.functions[i].name()` so
@@ -44,7 +43,11 @@ impl GhidrustApp {
     }
 
     /// Retype the variable / global at `va` (persists into `Program::edits`).
-    pub(crate) fn retype_at(&mut self, va: u64, type_desc: impl Into<String>) -> Result<(), String> {
+    pub(crate) fn retype_at(
+        &mut self,
+        va: u64,
+        type_desc: impl Into<String>,
+    ) -> Result<(), String> {
         let type_desc = type_desc.into();
         let prog = self
             .program
@@ -117,7 +120,11 @@ impl GhidrustApp {
     }
 
     /// Listing → Apply Data Type at `va` (drag from DTM, or `T` key).
-    pub(crate) fn apply_type_at(&mut self, va: u64, type_name: impl Into<String>) -> Result<(), String> {
+    pub(crate) fn apply_type_at(
+        &mut self,
+        va: u64,
+        type_name: impl Into<String>,
+    ) -> Result<(), String> {
         let type_name = type_name.into();
         let prog = self
             .program

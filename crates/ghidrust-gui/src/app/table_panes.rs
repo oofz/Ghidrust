@@ -3,25 +3,24 @@
 //! Extracted per demonolith Wave 7. New pane bodies land here (or provider_panes),
 //! not in `mod.rs`.
 
-use ghidrust_core::FibScale;
-use ghidrust_core::ThemeDensity;
-use crate::layout_tokens::{card_frame, chip_frame, sized_button_height, FieldWidth};
 use super::GhidrustApp;
 use crate::checksum::ChecksumMode;
 use crate::decrypt_ui::DecryptTab;
 use crate::dock_tabs::DockTab;
+use crate::layout_tokens::FieldWidth;
 use crate::listing::ui_detail_pane;
 use crate::menu_actions::{decompile_entry_for_va, parse_address};
-use crate::panes::{BookmarkKind, PaneKind};
+use crate::panes::{catalog_heading, BookmarkKind, PaneKind};
 use eframe::egui::{self, Color32};
 use egui_dock::DockState;
+use ghidrust_core::FibScale;
+use ghidrust_core::ThemeDensity;
 use ghidrust_core::{
     disassemble_at_opts, recover_obfuscated_strings, AppearanceTheme, CommentKind, Program,
     RecoverStringsOpts, ThemeMode, XRef, BUILTIN_TYPES,
 };
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-
+use std::path::PathBuf;
 
 /// Data Type Preview — every well-known Stage-0 interpretation of `bytes`.
 pub(crate) fn preview_all(bytes: &[u8]) -> Vec<(&'static str, String)> {
@@ -66,204 +65,12 @@ pub(crate) fn preview_all(bytes: &[u8]) -> Vec<(&'static str, String)> {
 }
 
 impl GhidrustApp {
-
-    pub(crate) fn ui_startup_picker(&mut self, ctx: &egui::Context) {
-        let t = self.tokens();
-        let d = self.theme_spec().density;
-        let primary = Color32::from_rgb(t.primary[0], t.primary[1], t.primary[2]);
-        let muted = Color32::from_rgb(
-            t.on_surface_variant[0],
-            t.on_surface_variant[1],
-            t.on_surface_variant[2],
-        );
-        let surface = Color32::from_rgb(
-            t.surface_container[0],
-            t.surface_container[1],
-            t.surface_container[2],
-        );
-
-        // Fib card width — clamp to viewport with Fib chrome insets.
-        let card_w = d
-            .field_wide
-            .min(ctx.screen_rect().width() - d.console_handle_w)
-            .max(d.scroll_sm);
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(FibScale::XL2);
-                ui.heading(
-                    egui::RichText::new("Ghidrust")
-                        .size(d.control_min_height - FibScale::MD)
-                        .color(primary),
-                );
-                if let Some(tex) = self.logo_texture.as_ref() {
-                    ui.add_space(FibScale::LG);
-                    let logo_h = d.field_narrow + FibScale::XL2; // 89+34 = 123 ≈ prior 112
-                    let size = tex.size_vec2();
-                    let logo_w = (logo_h * size.x / size.y).clamp(d.field_micro + FibScale::SM, d.field_compact);
-                    ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(logo_w, logo_h)));
-                    ui.add_space(FibScale::MD);
-                } else {
-                    ui.add_space(FibScale::MD);
-                }
-                ui.label(
-                    egui::RichText::new("Open a project to reverse engineer")
-                        .color(muted)
-                        .size(FibScale::LG),
-                );
-                ui.add_space(FibScale::XL);
-
-                card_frame(ui, &d)
-                    .fill(surface)
-                    .show(ui, |ui| {
-                        ui.set_width(card_w);
-                        ui.set_max_width(card_w);
-
-                        // ── Recent projects (IDE-style list) ──
-                        ui.label(
-                            egui::RichText::new("Recent projects")
-                                .strong()
-                                .size(FibScale::LG),
-                        );
-                        ui.add_space(FibScale::SM);
-
-                        let recents = self.recent_projects.clone();
-                        let list_h = if recents.is_empty() {
-                            d.console_handle_w
-                        } else {
-                            d.field_std
-                        };
-
-                        chip_frame(ui, &d)
-                            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                            .show(ui, |ui| {
-                                ui.set_width(card_w - d.space_md);
-                                egui::ScrollArea::vertical()
-                                    .id_salt("startup_recent")
-                                    .max_height(list_h)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(card_w - FibScale::XL);
-                                        if recents.is_empty() {
-                                            ui.add_space(FibScale::MD);
-                                            ui.weak(
-                                                "No recent projects — open or create one below.",
-                                            );
-                                            ui.add_space(FibScale::MD);
-                                        } else {
-                                            let mut open_path: Option<String> = None;
-                                            for path in &recents {
-                                                let name = Path::new(path)
-                                                    .file_name()
-                                                    .map(|s| s.to_string_lossy().into_owned())
-                                                    .unwrap_or_else(|| path.clone());
-                                                // IDE-style row: project name + path, full-width click
-                                                let row_w = (card_w - FibScale::XL).max(d.field_std);
-                                                let row_h = sized_button_height(&d) + FibScale::LG;
-                                                let (rect, resp) = ui.allocate_exact_size(
-                                                    egui::vec2(row_w, row_h),
-                                                    egui::Sense::click(),
-                                                );
-                                                if resp.hovered() || resp.has_focus() {
-                                                    ui.painter().rect_filled(
-                                                        rect,
-                                                        egui::CornerRadius::same(FibScale::SM as u8),
-                                                        primary.gamma_multiply(0.15),
-                                                    );
-                                                }
-                                                let mut child = ui.new_child(
-                                                    egui::UiBuilder::new()
-                                                        .max_rect(
-                                                            rect.shrink2(egui::vec2(FibScale::LG, FibScale::SM)),
-                                                        )
-                                                        .layout(egui::Layout::top_down(
-                                                            egui::Align::LEFT,
-                                                        )),
-                                                );
-                                                child.label(
-                                                    egui::RichText::new(&name)
-                                                        .strong()
-                                                        .color(primary)
-                                                        .size(FibScale::LG),
-                                                );
-                                                child.label(
-                                                    egui::RichText::new(path).small().color(muted),
-                                                );
-                                                if resp.clicked() {
-                                                    open_path = Some(path.clone());
-                                                }
-                                                resp.on_hover_text(format!("Open project: {path}"));
-                                            }
-                                            if let Some(path) = open_path {
-                                                self.project_dir_input = path;
-                                                if let Err(e) = self.open_project() {
-                                                    self.status = format!("error: {e}");
-                                                    self.log(self.status.clone());
-                                                    self.show_startup_picker = true;
-                                                }
-                                            }
-                                        }
-                                    });
-                            });
-
-                        ui.add_space(FibScale::LG);
-                        ui.separator();
-                        ui.add_space(FibScale::LG);
-
-                        // Buttons fit card width only (no off-screen stretch)
-                        let btn_w = card_w - d.space_md;
-                        let btn_h = sized_button_height(&d);
-                        if ui
-                            .add_sized([btn_w, btn_h], egui::Button::new("Open existing project…"))
-                            .clicked()
-                        {
-                            self.browse_and_open_project();
-                            if self.project.is_none() {
-                                self.show_startup_picker = true;
-                            }
-                        }
-                        ui.add_space(FibScale::MD);
-                        ui.horizontal(|ui| {
-                            ui.label("Name:");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.project_name_input)
-                                    .desired_width(
-                                        (btn_w - d.field_micro).max(FieldWidth::Compact.px(&d)),
-                                    )
-                                    .hint_text("MyProject"),
-                            );
-                        });
-                        ui.add_space(FibScale::XS);
-                        if ui
-                            .add_sized([btn_w, btn_h], egui::Button::new("Create new project…"))
-                            .clicked()
-                        {
-                            self.browse_and_create_project();
-                            if self.project.is_none() {
-                                self.show_startup_picker = true;
-                            }
-                        }
-                        ui.add_space(FibScale::LG);
-                        if ui.link("Continue without a project").clicked() {
-                            self.show_startup_picker = false;
-                            self.status =
-                                "No project — File → Open / Load binary, or File → Open Project"
-                                    .into();
-                        }
-                        ui.add_space(FibScale::XS);
-                        ui.small(
-                            egui::RichText::new(
- "Click a recent project name to open it. Analysis uses analysis.bin for fast load.",
-                            )
-                            .color(muted),
-                        );
-                    });
-            });
-        });
-    }
     // draw_provider_panes + pane bodies → provider_panes.rs
 
-    pub(crate) fn snapshot_current_layout(&self, name: impl Into<String>) -> crate::layouts::SavedLayout {
+    pub(crate) fn snapshot_current_layout(
+        &self,
+        name: impl Into<String>,
+    ) -> crate::layouts::SavedLayout {
         let name = name.into();
         let mut open_panes = BTreeMap::new();
         for (k, v) in &self.pane_open {
@@ -353,10 +160,18 @@ impl GhidrustApp {
         Ok(())
     }
 
-    pub(crate) fn ui_bookmarks_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
-        ui.heading("Bookmarks");
-        ui.small(egui::RichText::new("BookmarkPlugin analog · 5 standard kinds").color(muted));
-        ui.separator();
+    pub(crate) fn ui_bookmarks_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        muted: Color32,
+        primary: Color32,
+    ) {
+        catalog_heading(
+            ui,
+            "Bookmarks",
+            "BookmarkPlugin analog · 5 standard kinds",
+            muted,
+        );
         ui.horizontal(|ui| {
             ui.label("Filter:");
             ui.add(
@@ -456,14 +271,12 @@ impl GhidrustApp {
     }
 
     pub(crate) fn ui_memory_map_pane(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Memory Map");
-        ui.small(
-            egui::RichText::new(
-                "MemoryMapPlugin · toggle RWX / add / delete session memory blocks",
-            )
-            .color(muted),
+        catalog_heading(
+            ui,
+            "Memory Map",
+            "MemoryMapPlugin · toggle RWX / add / delete session memory blocks",
+            muted,
         );
-        ui.separator();
         if self.program.is_none() {
             ui.weak("No program loaded.");
             return;
@@ -575,7 +388,9 @@ impl GhidrustApp {
                         for (i, (name, va, size, r, w, x)) in blocks.iter().enumerate() {
                             let mut editable = name.clone();
                             if ui
-                                .add(egui::TextEdit::singleline(&mut editable).desired_width(FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP)))
+                                .add(egui::TextEdit::singleline(&mut editable).desired_width(
+                                    FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP),
+                                ))
                                 .changed()
                             {
                                 rename = Some((i, editable));
@@ -650,13 +465,18 @@ impl GhidrustApp {
         }
     }
 
-    pub(crate) fn ui_functions_window(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
-        ui.heading("Functions");
-        ui.small(
-            egui::RichText::new("FunctionWindowPlugin · flat table of Program::analysis.functions")
-                .color(muted),
+    pub(crate) fn ui_functions_window(
+        &mut self,
+        ui: &mut egui::Ui,
+        muted: Color32,
+        primary: Color32,
+    ) {
+        catalog_heading(
+            ui,
+            "Functions",
+            "FunctionWindowPlugin · flat table of Program::analysis.functions",
+            muted,
         );
-        ui.separator();
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
             return;
@@ -723,14 +543,12 @@ impl GhidrustApp {
     }
 
     pub(crate) fn ui_symbol_table(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Symbol Table");
-        ui.small(
-            egui::RichText::new(
-                "SymbolTablePlugin · symbols + function entries · Refs → opens Symbol References",
-            )
-            .color(muted),
+        catalog_heading(
+            ui,
+            "Symbol Table",
+            "SymbolTablePlugin · symbols + function entries · Refs → opens Symbol References",
+            muted,
         );
-        ui.separator();
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
             return;
@@ -930,12 +748,12 @@ impl GhidrustApp {
     }
 
     pub(crate) fn ui_defined_strings(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Defined Strings");
-        ui.small(
-            egui::RichText::new("ViewStringsPlugin · session strings from ASCII Strings analyzer")
-                .color(muted),
+        catalog_heading(
+            ui,
+            "Defined Strings",
+            "ViewStringsPlugin · session strings from ASCII Strings analyzer",
+            muted,
         );
-        ui.separator();
         if self.strings.is_empty() {
             ui.weak("No strings yet — run ASCII Strings analyzer.");
             return;
@@ -999,14 +817,12 @@ impl GhidrustApp {
     }
 
     pub(crate) fn ui_relocation_table(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Relocation Table");
-        ui.small(
-            egui::RichText::new(
-                "RelocationTablePlugin · PE base relocs / ELF RELA from Program::file_bytes",
-            )
-            .color(muted),
+        catalog_heading(
+            ui,
+            "Relocation Table",
+            "RelocationTablePlugin · PE base relocs / ELF RELA from Program::file_bytes",
+            muted,
         );
-        ui.separator();
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
             return;
@@ -1051,9 +867,12 @@ impl GhidrustApp {
     }
 
     pub(crate) fn ui_disassembled_view_pane(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Disassembled View");
-        ui.small(egui::RichText::new("DisassembledViewPlugin · detail at cursor").color(muted));
-        ui.separator();
+        catalog_heading(
+            ui,
+            "Disassembled View",
+            "DisassembledViewPlugin · detail at cursor",
+            muted,
+        );
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
             return;
@@ -1073,20 +892,18 @@ impl GhidrustApp {
                 ui_detail_pane(ui, &insn, arch);
             }
             Err(e) => {
-                ui.colored_label(Color32::from_rgb(0xE5, 0x39, 0x35), e.to_string());
+                ui.colored_label(ui.visuals().error_fg_color, e.to_string());
             }
         }
     }
 
     pub(crate) fn ui_comment_window(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Comments");
-        ui.small(
-            egui::RichText::new(
-                "CommentWindowPlugin · shows EOL/Pre/Post/Plate/Repeatable edits + bookmarks",
-            )
-            .color(muted),
+        catalog_heading(
+            ui,
+            "Comments",
+            "CommentWindowPlugin · shows EOL/Pre/Post/Plate/Repeatable edits + bookmarks",
+            muted,
         );
-        ui.separator();
         // Filter row — CommentWindow provides both a text filter and
         // a per-kind toggle.
         ui.horizontal(|ui| {
@@ -1214,14 +1031,12 @@ impl GhidrustApp {
     }
 
     pub(crate) fn ui_defined_data(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Defined Data");
-        ui.small(
-            egui::RichText::new(
-                "DataWindowPlugin · session data (Program::data_items when available)",
-            )
-            .color(muted),
+        catalog_heading(
+            ui,
+            "Defined Data",
+            "DataWindowPlugin · session data (Program::data_items when available)",
+            muted,
         );
-        ui.separator();
         let rtti_rows: Vec<(u64, String)> = match self.program.as_ref() {
             Some(prog) => prog
                 .rtti
@@ -1293,12 +1108,12 @@ impl GhidrustApp {
     /// program's memory around the current cursor. Bytes-per-line combo,
     /// programmable offset override, and click-to-navigate address column.
     pub(crate) fn ui_bytes_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
-        ui.heading("Bytes");
-        ui.small(
-            egui::RichText::new("ByteViewerPlugin · split hex / ASCII, follows Listing cursor")
-                .color(muted),
+        catalog_heading(
+            ui,
+            "Bytes",
+            "ByteViewerPlugin · split hex / ASCII, follows Listing cursor",
+            muted,
         );
-        ui.separator();
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
             return;
@@ -1314,7 +1129,10 @@ impl GhidrustApp {
         ui.horizontal(|ui| {
             ui.label("VA:");
             let mut input = format!("{base_va:#x}");
-            let resp = ui.add(egui::TextEdit::singleline(&mut input).desired_width(FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP)));
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut input)
+                    .desired_width(FieldWidth::Compact.px(&ThemeDensity::FIB_DESKTOP)),
+            );
             if resp.lost_focus() {
                 if let Ok(v) = parse_address(&input) {
                     self.bytes_pane_va = Some(v);
@@ -1405,12 +1223,12 @@ impl GhidrustApp {
     /// `Symbol References` provider — a table of every xref pointing
     /// at the currently selected symbol (or the cursor VA).
     pub(crate) fn ui_symbol_references(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Symbol References");
-        ui.small(
-            egui::RichText::new("SymbolTablePlugin · every reference TO the current symbol")
-                .color(muted),
+        catalog_heading(
+            ui,
+            "Symbol References",
+            "SymbolTablePlugin · every reference TO the current symbol",
+            muted,
         );
-        ui.separator();
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
             return;
@@ -1533,12 +1351,12 @@ impl GhidrustApp {
 
     /// `EquateTablePlugin` — two-pane: equate groups + per-equate refs.
     pub(crate) fn ui_equates_table(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Equates Table");
-        ui.small(
-            egui::RichText::new("EquateTablePlugin · symbolic names bound to scalar operands")
-                .color(muted),
+        catalog_heading(
+            ui,
+            "Equates Table",
+            "EquateTablePlugin · symbolic names bound to scalar operands",
+            muted,
         );
-        ui.separator();
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
             return;
@@ -1663,12 +1481,12 @@ impl GhidrustApp {
     /// `FunctionTagPlugin` — two-pane: assigned tags for current fn,
     /// All Tags with counts.
     pub(crate) fn ui_function_tags(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Function Tags");
-        ui.small(
-            egui::RichText::new("FunctionTagPlugin · per-function labels + universe of tags")
-                .color(muted),
+        catalog_heading(
+            ui,
+            "Function Tags",
+            "FunctionTagPlugin · per-function labels + universe of tags",
+            muted,
         );
-        ui.separator();
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
             return;
@@ -1789,12 +1607,12 @@ impl GhidrustApp {
     /// analyzer-driven `imports_exports` output (PDB symbols, `idata`
     /// sections, demangled `dllexport` symbols) — never fabricated.
     pub(crate) fn ui_external_programs(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("External Programs");
-        ui.small(
-            egui::RichText::new("ReferencesPlugin · analyzer-derived imports + exports")
-                .color(muted),
+        catalog_heading(
+            ui,
+            "External Programs",
+            "ReferencesPlugin · analyzer-derived imports + exports",
+            muted,
         );
-        ui.separator();
         if self.program.is_none() {
             ui.weak("No program loaded.");
             return;
@@ -1885,12 +1703,12 @@ impl GhidrustApp {
     /// `DataTypePreviewPlugin` — preview interpretation of bytes at
     /// the current cursor under the chosen built-in type.
     pub(crate) fn ui_data_type_preview(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Data Type Preview");
-        ui.small(
-            egui::RichText::new("DataTypePreviewPlugin · byte interpretation @ cursor")
-                .color(muted),
+        catalog_heading(
+            ui,
+            "Data Type Preview",
+            "DataTypePreviewPlugin · byte interpretation @ cursor",
+            muted,
         );
-        ui.separator();
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
             return;
@@ -1940,12 +1758,12 @@ impl GhidrustApp {
     /// `ComputeChecksumsPlugin` — CRC-32 / Adler-32 / Fletcher / raw
     /// sum panels over the loaded image or a chosen block.
     pub(crate) fn ui_checksum_generator(&mut self, ui: &mut egui::Ui, muted: Color32) {
-        ui.heading("Checksum Generator");
-        ui.small(
-            egui::RichText::new("ComputeChecksumsPlugin · CRC-32 / Adler-32 / Fletcher / sums")
-                .color(muted),
+        catalog_heading(
+            ui,
+            "Checksum Generator",
+            "ComputeChecksumsPlugin · CRC-32 / Adler-32 / Fletcher / sums",
+            muted,
         );
-        ui.separator();
         let block_names: Vec<String> = self
             .program
             .as_ref()

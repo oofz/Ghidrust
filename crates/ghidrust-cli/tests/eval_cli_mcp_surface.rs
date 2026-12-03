@@ -107,6 +107,15 @@ const EXPECTED_MCP_TOOLS: &[&str] = &[
     "net_rules_update",
     "net_pivots",
     "net_job_get",
+    "net_ips_status",
+    "net_ips_list",
+    "net_ips_block",
+    "net_ips_unblock",
+    "net_quarantine_list",
+    "net_quarantine_plan",
+    "net_quarantine_apply",
+    "net_quarantine_restore",
+    "net_quarantine_open",
 ];
 
 const EXPECTED_CLI_COMMANDS: &[&str] = &[
@@ -136,6 +145,7 @@ const EXPECTED_CLI_COMMANDS: &[&str] = &[
     "artifact",
     "process",
     "net",
+    "netd",
     "bulk-bench",
     "decompile",
     "decompile-bench",
@@ -849,6 +859,10 @@ fn eval_cli_mcp_surface_catalog() {
         &["net", "ifaces", "-json"],
     ));
     rows.push(expect_cli_json(
+        "cli:netd",
+        &["netd", "--once", "-json"],
+    ));
+    rows.push(expect_cli_json(
         "cli:net_dig",
         &["net", "dig", "-path", &pe, "-json"],
     ));
@@ -1196,6 +1210,15 @@ fn eval_cli_mcp_surface_catalog() {
         ("net_rules_update", json!({})),
         ("net_pivots", json!({ "pcap": pe })),
         ("net_job_get", json!({ "job_id": "none" })),
+        ("net_ips_status", json!({})),
+        ("net_ips_list", json!({})),
+        ("net_ips_block", json!({ "ip": "1.2.3.4", "port": 443 })),
+        ("net_ips_unblock", json!({ "id": "missing" })),
+        ("net_quarantine_list", json!({})),
+        ("net_quarantine_plan", json!({ "path": pe })),
+        ("net_quarantine_apply", json!({ "id": "nope" })),
+        ("net_quarantine_restore", json!({ "id": "nope" })),
+        ("net_quarantine_open", json!({ "id": "nope" })),
     ];
 
     const CHUNK: usize = 10;

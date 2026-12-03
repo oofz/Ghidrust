@@ -19,6 +19,7 @@ members = [
     "crates/ghidrust-net-detect",
     "crates/ghidrust-net-parse",
     "crates/ghidrust-net-capture",
+    "crates/ghidrust-net-enforce",
     "crates/ghidrust-cli",
     "crates/ghidrust-gui",
     "crates/ghidrust-agent",
@@ -51,3 +52,4 @@ ghidrust-net-rules = { path = "crates/ghidrust-net-rules" }
 ghidrust-net-detect = { path = "crates/ghidrust-net-detect" }
 ghidrust-net-parse = { path = "crates/ghidrust-net-parse" }
 ghidrust-net-capture = { path = "crates/ghidrust-net-capture" }
+ghidrust-net-enforce = { path = "crates/ghidrust-net-enforce" }

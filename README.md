@@ -58,7 +58,8 @@ Binaries:
 | Binary | Path (after release build) |
 |--------|----------------------------|
 | CLI (+ MCP) | `target/release/ghidrust` (`.exe` on Windows) |
-| GUI | `target/release/ghidrust-gui` |
+| GUI (GPUI window) | `target/release/ghidrust-gpui` |
+| egui shell | `target/release/ghidrust-gui` |
 | Ghidnet capture helper | `target/release/ghidrust-netcap` |
 
 ```bash
@@ -120,7 +121,7 @@ cargo run -p ghidrust-cli --release -- help
 cargo run -p ghidrust-gui --release
 ```
 
-Windows PowerShell: use `.\target\release\ghidrust.exe` and `.\target\release\ghidrust-gui.exe`. `--json` stdout is UTF-8 **without BOM** (safe for `ConvertFrom-Json`).
+Windows PowerShell: use `.\target\release\ghidrust.exe` for the CLI and `.\target\release\ghidrust-gpui.exe` for the window (`cargo run -p ghidrust-gui`). `.\target\release\ghidrust-gui.exe` is the egui shell. `--json` stdout is UTF-8 **without BOM** (safe for `ConvertFrom-Json`).
 
 Fixtures live under [`fixtures/`](fixtures/) (`tiny_x64.pe`, `analysis_lab.pe`, `tiny_x64.elf`, plus `decode_continuity.bin` for disasm `--skip-bad` tests). They are **committed test corpus** — keep them in git; put large private samples under gitignored `dev/`.
 
@@ -275,7 +276,7 @@ Ghidrust exposes the **same analysis core** three ways. Pick one (or mix them):
 | Surface | Best for | Entry point |
 |---------|----------|-------------|
 | **CLI** | Scripts, CI, one-shot RE, benches | `ghidrust …` |
-| **GUI** | Interactive CodeBrowser-style work | `ghidrust-gui` |
+| **GUI** | Interactive CodeBrowser-style work | `cargo run -p ghidrust-gui` (`ghidrust-gpui`) |
 | **MCP** | AI agents / IDEs that speak Model Context Protocol | `ghidrust mcp` (stdio) |
 
 Build release binaries first (`cargo build --workspace --release`), then use the sections below.
@@ -445,8 +446,9 @@ Recommended early path: **strings / imports / xrefs** for orientation → Except
 ```bash
 cargo run -p ghidrust-gui --release
 # or
-./target/release/ghidrust-gui
-# Windows: .\target\release\ghidrust-gui.exe
+./target/release/ghidrust-gpui
+# Windows: .\target\release\ghidrust-gpui.exe
+# egui shell: cargo build -p ghidrust-gui --bin ghidrust-gui
 ```
 
 Typical session:
@@ -650,7 +652,7 @@ You should not need to type JSON by hand day-to-day — the IDE/agent does that 
 
 Ghidnet is Ghidrust’s in-tree network investigation plane: **attribute → detect → dig**. It does not vendor Suricata, Wireshark, Npcap crates, or `suricata-update`. Outcome target is host investigation that pivots into the same `load` / `analyze` / `decompile` / live-process stack — not packet-UI feature parity with desktop sniffers, and not a kernel IPS.
 
-Requires `tool_surface >= 8`. `server_info.network` advertises the plane (`caps` include `et-open` / `ids`). Airgap policy blocks live observe tools (`net_connections`, capture, detect) while still allowing path-only dig. Full agent SOP: [skill/ghidnet.md](skill/ghidnet.md).
+Requires `tool_surface >= 8`. `server_info.network` advertises the plane (`caps` include `et-open` / `ids` / `ips` / `quarantine`). Airgap policy blocks live observe tools (`net_connections`, capture, detect) while still allowing path-only dig. Full agent SOP: [skill/ghidnet.md](skill/ghidnet.md).
 
 ### Pipeline
 
@@ -659,7 +661,9 @@ Requires `tool_surface >= 8`. `server_info.network` advertises the plane (`caps`
 | **Attribute** | TCP/UDP sockets → owning PID/image; interface list | `net connections`, `net owners`, `net ifaces` | `net_connections`, `net_owners`, `net_ifaces` |
 | **Capture / flows** | In-process session, `GRNCAP01` files, **ghidnetcap** live NIC, replay backend, flow table | `net capture …`, `net flows`, `ghidrust-netcap` | `net_capture_*`, `net_flows` |
 | **Rules / ET Open** | Fetch/install Proofpoint ET Open; activate pack; merge with bundled GNR | `net rules update et-open`, `net rules list\|check` | `net_rules_update`, `net_rules_list`, `net_rules_check` |
-| **Detect (IDS)** | Compiled GNR/ET rules → `alert`/`pass`/`drop` records (in-tree matcher) | `net detect`, `net alerts` | `net_detect`, `net_alerts` |
+| **Detect (IDS)** | Compiled GNR/ET rules → `alert`/`pass`/`drop` records. GUI: IDS **on while Network is open**. **Decompile** loads the owner PE and focuses the Decompiler at the playbook address. `net ids` is one snapshot; `net ids follow` loops in that process until killed. | `net ids`, `net ids follow`, `net detect`, `net alerts` | `net_detect`, `net_alerts` |
+| **IPS** | Default OFF. WFP/ALE block of **new** connections on `drop` rules and on **Block**. ET `alert` rows do not auto-block. Established flows may continue. | `net ips …`, `net ids block --ip IP --port N --confirm`, `ghidrust netd` | `net_ips_*` |
+| **Quarantine** | Manual apply needs `--confirm`. **Auto-quarantine** is a separate switch, default OFF, requires IPS and a one-time confirm. Ignore/timeout = Allow once. Never auto-delete. | `net quarantine apply --id ID --confirm`, `net quarantine auto on\|off\|status` | `net_quarantine_*` (`confirm:true`) |
 | **Pivots** | DNS / TLS SNI / HTTP / SMB fields from frames | `net pivots --pcap FILE` | `net_pivots` |
 | **Dig** | Playbook compile/execute; closed-loop from alert → image RE | `net dig`, `net playbook` | `net_dig`, `net_playbook`, `net_job_get` |
 
@@ -716,9 +720,13 @@ Without `--rules` / MCP `rules`, detect uses `load_active_ruleset()` (active ET 
 | Sticky buffers: `http.uri`/`host`/`method`/`header`, `dns.query`, `tls.sni` | `ja3` / `ja3s` |
 | `flow:established,to_server,to_client` | `lua` / `luajit` |
 | `$HOME_NET` / `$HTTP_SERVERS` / CIDR / IP lists | `threshold` / `detection_filter`; `file-data`; `byte_test`/`byte_jump`; unknown `http.*`/`tls.*` buffers |
-| Actions `alert`, `pass`, `drop` **recorded as alerts** | Kernel/NFQUEUE/WFP block — **not implemented** |
+| Actions `alert`, `pass`, `drop` **recorded as alerts** | Packet-hold vNIC / WinDivert / TLS MITM — **not implemented** |
 
-`drop` is an IDS action tag on the alert, not an inline packet drop. Kernel IPS / `GHIDRUST_NET_INLINE=1` inline block is a separate, disabled-by-default gate.
+`drop` is an IDS action tag unless **IPS is enabled** (`ghidrust net ips enable` or the Network **IPS** switch, default OFF). IPS uses Windows WFP ALE (`FwpmEngineOpen0` / own sublayer / `FwpmFilterAdd0` / `FwpmFilterEnum0`) to block **new** connects/accepts (not a vNIC, not mid-flow packet drop). It runs only for rules whose action is `drop`, and for an explicit **Block** / `net ids block --confirm`. Turning IPS on does not block ordinary ET `alert` rows. `kernel: true` only after a real add or an enum of that sublayer; unelevated is `privilege_required`. `net ips list` enumerates the `ghidrust-ale` sublayer (an enum failure is an error, not an empty list). `ghidrust netd` stays up on `\\.\pipe\ghidrust-netd`. `pid_confidence=unknown` and System32/Ghidrust bins: remote block only, no app-block, Quarantine is not offered as the default button.
+
+**Auto-quarantine** (Network switch, or `net quarantine auto on`) is off unless you turn it on while IPS is on. The GUI asks once; the CLI flag is that confirm. It wraps only `drop` hits that have a confident owner and are not allowlisted. A running image fails closed (`cannot quarantine while running; network remains blocked`). **Auto-drill** stays disabled (Phase 3).
+
+**Quarantine** never runs on a timeout or ignored toast (that is **Allow once**; file hash unchanged). Manual apply requires `--confirm` / `confirm:true` / **Quarantine**. Vault: `%PROGRAMDATA%\ghidrust\quarantine\<id>\payload.grnq` (magic `GRNQ01`, AES-128-CBC + HMAC-SHA256, SYSTEM+Admins ACL). Restore round-trips path/size/hash/timestamps/ACLs; Open decrypts to memory only. No `net_quarantine_delete`.
 
 ### Capture (ghidnetcap)
 

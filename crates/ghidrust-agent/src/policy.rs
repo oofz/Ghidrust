@@ -76,6 +76,9 @@ pub fn is_destructive_tool(tool_name: &str) -> bool {
             | "project_import"
             | "project_export"
             | "write"
+            | "net_ips_block"
+            | "net_ips_unblock"
+            | "net_quarantine_apply"
     )
 }
 
@@ -154,6 +157,11 @@ mod tests {
         ] {
             assert!(!is_destructive_tool(t), "{t} should be non-destructive");
         }
+        assert!(is_destructive_tool("net_ips_block"));
+        assert!(is_destructive_tool("net_ips_unblock"));
+        assert!(is_destructive_tool("net_quarantine_apply"));
+        assert!(!is_destructive_tool("net_quarantine_list"));
+        assert!(!is_destructive_tool("net_quarantine_delete"));
     }
 
     #[test]

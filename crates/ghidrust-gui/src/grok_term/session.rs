@@ -79,6 +79,19 @@ impl GrokTermSession {
         rows: u16,
         ctx: Context,
     ) -> Result<Self, String> {
+        Self::start_with_repaint(grok_bin, project_root, cols, rows, move || {
+            ctx.request_repaint();
+        })
+    }
+
+    /// Same PTY as [`Self::start`]. `repaint` runs on the reader thread when bytes arrive.
+    pub fn start_with_repaint(
+        grok_bin: PathBuf,
+        project_root: PathBuf,
+        cols: u16,
+        rows: u16,
+        repaint: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
         let cols = cols.max(20);
         let rows = rows.max(8);
         let (pty, reader) = PtySession::spawn(&grok_bin, &[], &project_root, cols, rows)
@@ -98,7 +111,7 @@ impl GrokTermSession {
         let alive_r = child_alive.clone();
         thread::Builder::new()
             .name("ghidrust-grok-pty-read".into())
-            .spawn(move || read_loop(reader, grid_r, alive_r, ctx))
+            .spawn(move || read_loop(reader, grid_r, alive_r, repaint))
             .map_err(|e| format!("pty read thread: {e}"))?;
 
         Ok(Self {
@@ -119,6 +132,21 @@ impl GrokTermSession {
         self.grid.clone()
     }
 
+    /// Selected cells as text. The egui clipboard path uses this same range.
+    pub fn selection_text(&self) -> Option<String> {
+        let sel = self.selection?;
+        if sel.is_empty_cell() {
+            return None;
+        }
+        let (start, end) = sel.normalized();
+        let text = self.grid.lock().ok()?.text_in_range(start, end);
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+
     pub fn write_bytes(&self, data: &[u8]) {
         let _ = self.cmd_tx.send(HostCmd::Write(data.to_vec()));
     }
@@ -132,14 +160,9 @@ impl GrokTermSession {
         if sel.is_empty_cell() {
             return false;
         }
-        let (start, end) = sel.normalized();
-        let text = match self.grid.lock() {
-            Ok(g) => g.text_in_range(start, end),
-            Err(_) => return false,
-        };
-        if text.is_empty() {
+        let Some(text) = self.selection_text() else {
             return false;
-        }
+        };
         ctx.copy_text(text);
         true
     }
@@ -256,25 +279,25 @@ fn read_loop(
     mut reader: PtyReader,
     grid: Arc<Mutex<TerminalGrid>>,
     alive: Arc<AtomicBool>,
-    ctx: Context,
+    repaint: impl Fn() + Send + 'static,
 ) {
     let mut buf = [0u8; 8192];
     loop {
         match reader.read(&mut buf) {
             Ok(0) => {
                 alive.store(false, Ordering::Relaxed);
-                ctx.request_repaint();
+                repaint();
                 break;
             }
             Ok(n) => {
                 if let Ok(mut g) = grid.lock() {
                     g.feed_bytes(&buf[..n]);
                 }
-                ctx.request_repaint();
+                repaint();
             }
             Err(_) => {
                 alive.store(false, Ordering::Relaxed);
-                ctx.request_repaint();
+                repaint();
                 break;
             }
         }

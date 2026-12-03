@@ -10,6 +10,6 @@ pub use acq::{
 };
 pub use file::{read_frames, write_frames, CAPTURE_MAGIC};
 pub use session::{
-    capture_start, capture_status, capture_stop, flows, list_interfaces, CaptureStartRequest,
-    CaptureStartResult,
+    capture_frames, capture_start, capture_status, capture_stop, flows, list_interfaces,
+    CaptureStartRequest, CaptureStartResult,
 };

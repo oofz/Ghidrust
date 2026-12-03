@@ -14,12 +14,24 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IfaceInfo {
+    /// Human-friendly adapter name (e.g. "Wi-Fi", "Ethernet", "Loopback Pseudo-Interface 1").
     pub name: String,
+    /// Adapter hardware/driver description.
     pub description: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipv4: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// All unicast IPv4/IPv6 addresses assigned to this interface.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ips: Vec<String>,
+    /// Raw adapter GUID / OS identifier (secondary metadata; used for NPF capture open).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guid: Option<String>,
+    /// True when the interface operational status is Up.
+    #[serde(default)]
+    pub up: bool,
+    /// True for loopback interfaces (127.0.0.1 / ::1).
+    #[serde(default)]
+    pub loopback: bool,
 }
 
 /// OS adapters (empty on enum failure). Never includes the synthetic `replay` row.
@@ -124,11 +136,24 @@ fn unix_sysfs_ifaces() -> Vec<IfaceInfo> {
     };
     rd.filter_map(|e| e.ok())
         .filter_map(|e| e.file_name().into_string().ok())
-        .map(|name| IfaceInfo {
-            description: format!("sysfs {name}"),
-            name: name.clone(),
-            ipv4: None,
-            guid: None,
+        .map(|name| {
+            let loopback = name == "lo" || name.starts_with("lo");
+            let oper = std::fs::read_to_string(path.join(&name).join("operstate"))
+                .unwrap_or_default();
+            let up = loopback || oper.trim().eq_ignore_ascii_case("up");
+            IfaceInfo {
+                description: format!("sysfs {name}"),
+                name: name.clone(),
+                ipv4: if loopback { Some("127.0.0.1".into()) } else { None },
+                ips: if loopback {
+                    vec!["127.0.0.1".into(), "::1".into()]
+                } else {
+                    Vec::new()
+                },
+                guid: None,
+                up,
+                loopback,
+            }
         })
         .collect()
 }
@@ -225,9 +250,60 @@ mod win {
         lease_expires: i64,
     }
 
+    const AF_UNSPEC: u32 = 0;
+    const AF_INET_U16: u16 = 2;
+    const AF_INET6_U16: u16 = 23;
+    const GAA_FLAG_SKIP_ANYCAST: u32 = 0x0002;
+    const GAA_FLAG_SKIP_MULTICAST: u32 = 0x0004;
+    const GAA_FLAG_SKIP_DNS_SERVER: u32 = 0x0008;
+    const ERROR_BUFFER_OVERFLOW: Dword = 111;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+    const IF_OPER_STATUS_UP: i32 = 1;
+
+    #[repr(C)]
+    struct SocketAddress {
+        lp_sockaddr: *const u8,
+        i_sockaddr_length: i32,
+    }
+
+    #[repr(C)]
+    struct IpAdapterUnicastAddress {
+        alignment: u64,
+        next: *mut IpAdapterUnicastAddress,
+        address: SocketAddress,
+    }
+
+    /// Exact prefix layout of `IP_ADAPTER_ADDRESSES_LH` (Win32 `iptypes.h`).
+    #[repr(C)]
+    struct IpAdapterAddressesLh {
+        alignment: u64,
+        next: *mut IpAdapterAddressesLh,
+        adapter_name: *const u8,
+        first_unicast_address: *mut IpAdapterUnicastAddress,
+        first_anycast_address: *mut std::ffi::c_void,
+        first_multicast_address: *mut std::ffi::c_void,
+        first_dns_server_address: *mut std::ffi::c_void,
+        dns_suffix: *const u16,
+        description: *const u16,
+        friendly_name: *const u16,
+        physical_address: [u8; 8],
+        physical_address_length: u32,
+        flags: u32,
+        mtu: u32,
+        if_type: u32,
+        oper_status: i32,
+    }
+
     #[link(name = "iphlpapi")]
     extern "system" {
         fn GetAdaptersInfo(p: *mut IpAdapterInfo, len: *mut Dword) -> Dword;
+        fn GetAdaptersAddresses(
+            family: u32,
+            flags: u32,
+            reserved: *mut std::ffi::c_void,
+            adapter_addresses: *mut IpAdapterAddressesLh,
+            size_pointer: *mut Dword,
+        ) -> Dword;
     }
 
     #[link(name = "ws2_32")]
@@ -293,7 +369,154 @@ mod win {
         String::from_utf8_lossy(&buf[..n]).into_owned()
     }
 
+    unsafe fn read_cstr_ptr(ptr: *const u8) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        while len < 512 && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        String::from_utf8_lossy(slice).into_owned()
+    }
+
+    unsafe fn read_wstr_ptr(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        while len < 512 && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        String::from_utf16_lossy(slice)
+    }
+
+    unsafe fn decode_sockaddr(sa: &SocketAddress) -> Option<(bool, String)> {
+        if sa.lp_sockaddr.is_null() || sa.i_sockaddr_length < 8 {
+            return None;
+        }
+        let family = u16::from_ne_bytes([*sa.lp_sockaddr, *sa.lp_sockaddr.add(1)]);
+        if family == AF_INET_U16 && sa.i_sockaddr_length >= 8 {
+            let octets = [
+                *sa.lp_sockaddr.add(4),
+                *sa.lp_sockaddr.add(5),
+                *sa.lp_sockaddr.add(6),
+                *sa.lp_sockaddr.add(7),
+            ];
+            let ip = std::net::Ipv4Addr::from(octets);
+            if !ip.is_unspecified() {
+                return Some((true, ip.to_string()));
+            }
+        } else if family == AF_INET6_U16 && sa.i_sockaddr_length >= 24 {
+            let mut octets = [0u8; 16];
+            std::ptr::copy_nonoverlapping(sa.lp_sockaddr.add(8), octets.as_mut_ptr(), 16);
+            let ip = std::net::Ipv6Addr::from(octets);
+            if !ip.is_unspecified() {
+                return Some((false, ip.to_string()));
+            }
+        }
+        None
+    }
+
+    fn enumerate_via_addresses() -> Vec<IfaceInfo> {
+        unsafe {
+            let flags =
+                GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+            let mut len: Dword = 16 * 1024;
+            let mut buf = vec![0u8; len as usize];
+            let mut rc = GetAdaptersAddresses(
+                AF_UNSPEC,
+                flags,
+                null_mut(),
+                buf.as_mut_ptr() as *mut IpAdapterAddressesLh,
+                &mut len,
+            );
+            if rc == ERROR_BUFFER_OVERFLOW && len > 0 {
+                buf.resize(len as usize, 0);
+                rc = GetAdaptersAddresses(
+                    AF_UNSPEC,
+                    flags,
+                    null_mut(),
+                    buf.as_mut_ptr() as *mut IpAdapterAddressesLh,
+                    &mut len,
+                );
+            }
+            if rc != 0 {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            let mut cur = buf.as_ptr() as *const IpAdapterAddressesLh;
+            let mut guard = 0usize;
+            while !cur.is_null() && guard < 256 {
+                guard += 1;
+                let row = &*cur;
+                let guid = read_cstr_ptr(row.adapter_name);
+                let friendly = read_wstr_ptr(row.friendly_name);
+                let desc = read_wstr_ptr(row.description);
+                let mut ipv4: Option<String> = None;
+                let mut ips = Vec::new();
+                let mut uni = row.first_unicast_address;
+                let mut uguard = 0usize;
+                while !uni.is_null() && uguard < 64 {
+                    uguard += 1;
+                    let u = &*uni;
+                    if let Some((is_v4, ip)) = decode_sockaddr(&u.address) {
+                        if is_v4 && ipv4.is_none() {
+                            ipv4 = Some(ip.clone());
+                        }
+                        if !ips.contains(&ip) {
+                            ips.push(ip);
+                        }
+                    }
+                    uni = u.next;
+                }
+                let loopback = row.if_type == IF_TYPE_SOFTWARE_LOOPBACK
+                    || ips.iter().any(|ip| ip == "127.0.0.1" || ip == "::1");
+                let up = row.oper_status == IF_OPER_STATUS_UP;
+                let name = if !friendly.is_empty() {
+                    friendly
+                } else if !desc.is_empty() {
+                    desc.clone()
+                } else {
+                    guid.clone()
+                };
+                if !name.is_empty() {
+                    out.push(IfaceInfo {
+                        name,
+                        description: desc,
+                        ipv4,
+                        ips,
+                        guid: if guid.is_empty() { None } else { Some(guid) },
+                        up,
+                        loopback,
+                    });
+                }
+                cur = row.next;
+            }
+            // Sort: Up adapters with IPv4 first, then Loopback, then other Up, then Down.
+            out.sort_by_key(|i| {
+                let rank = if i.up && !i.loopback && i.ipv4.is_some() {
+                    0u8
+                } else if i.loopback {
+                    1u8
+                } else if i.up {
+                    2u8
+                } else {
+                    3u8
+                };
+                (rank, i.name.to_ascii_lowercase())
+            });
+            out
+        }
+    }
+
     pub fn enumerate() -> Vec<IfaceInfo> {
+        let rich = enumerate_via_addresses();
+        if !rich.is_empty() {
+            return rich;
+        }
         unsafe {
             let mut len: Dword = 0;
             GetAdaptersInfo(null_mut(), &mut len);
@@ -324,7 +547,8 @@ mod win {
                 } else {
                     Some(ip)
                 };
-                let name = if guid.is_empty() {
+                let ips = ipv4.iter().cloned().collect();
+                let name = if !desc.is_empty() {
                     desc.clone()
                 } else {
                     guid.clone()
@@ -333,8 +557,11 @@ mod win {
                     out.push(IfaceInfo {
                         name,
                         description: desc,
-                        ipv4,
+                        ipv4: ipv4.clone(),
+                        ips,
                         guid: if guid.is_empty() { None } else { Some(guid) },
+                        up: ipv4.is_some(),
+                        loopback: false,
                     });
                 }
                 let next = usize::from_le_bytes(buf[off..off + 8].try_into().unwrap());
@@ -588,6 +815,21 @@ mod tests {
             assert!(
                 !names.is_empty() || open_live(None).is_err(),
                 "empty OS enum must not pretend live capture works"
+            );
+        }
+    }
+
+    #[test]
+    fn os_enum_returns_friendly_names_and_loopback_on_windows() {
+        let os = enumerate_os_ifaces();
+        if cfg!(windows) {
+            assert!(!os.is_empty(), "GetAdaptersAddresses should return adapters");
+            // Friendly names should not be raw "{GUID}" strings when FriendlyName is present.
+            let any_friendly = os.iter().any(|i| !i.name.starts_with('{') && !i.name.is_empty());
+            assert!(any_friendly, "expected human-friendly adapter names, got {os:?}");
+            assert!(
+                os.iter().any(|i| i.loopback || i.ips.iter().any(|ip| ip == "127.0.0.1")),
+                "expected loopback adapter in {os:?}"
             );
         }
     }

@@ -96,7 +96,7 @@ pub fn ui_processor_selectors(ui: &mut egui::Ui, opts: &mut DecodeUiOpts, prog: 
         let supported = Engine::support(SupportQuery::Arch(name));
         if !supported {
             ui.colored_label(
-                egui::Color32::from_rgb(0xE5, 0x39, 0x35),
+                ui.visuals().error_fg_color,
                 format!(
                     "Architecture {} is not supported by the decode engine.",
                     name.name()

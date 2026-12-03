@@ -11,7 +11,6 @@ use ghidrust_core::{
 };
 use std::sync::mpsc::{self, Receiver, RecvError, TryRecvError};
 
-
 /// Messages from the background analysis worker → UI thread (polled each frame).
 pub(crate) enum AnalysisWorkerMsg {
     /// Analyzer at `index` is about to run.
@@ -38,7 +37,6 @@ pub(crate) struct AnalysisJob {
 }
 
 impl GhidrustApp {
-
     /// Start analysis from dialog selections on a background thread.
     /// Progress / console lines are delivered via channel and polled each UI frame.
     pub(crate) fn begin_analysis_job(&mut self) -> Result<(), String> {
@@ -151,7 +149,10 @@ impl GhidrustApp {
         self.poll_analysis_job(true)
     }
 
-    pub(crate) fn recv_analysis_msg(&self, block: bool) -> Result<Option<AnalysisWorkerMsg>, String> {
+    pub(crate) fn recv_analysis_msg(
+        &self,
+        block: bool,
+    ) -> Result<Option<AnalysisWorkerMsg>, String> {
         let job = self
             .analysis_job
             .as_ref()

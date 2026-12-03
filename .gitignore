@@ -2,6 +2,7 @@
 /target
 **/target
 *.pdb
+*.running-old.exe
 
 # IDE / local tooling
 .idea/
@@ -28,6 +29,9 @@ headtohead_*.txt
 # Local development notes (checklists, roadmaps, private benches)
 # Not published — research/metrics stay in docs/
 dev/
+
+# Generated off-screen GUI test verification PNGs (~74 MB uncompressed; regen via cargo test)
+docs/ui-review/live/
 
 # OKF (okf/): code-only sources (crates/**/*.rs, Cargo.toml). Never invent
 # concepts from the blocked paths above, nor from docs/skill/fixtures/README.

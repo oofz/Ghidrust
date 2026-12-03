@@ -281,7 +281,12 @@ pub fn cli_args_for_tool(tool: &str, args: &Value) -> Option<Vec<String>> {
                 .get("meta")
                 .or_else(|| args.get("path"))
                 .and_then(|v| v.as_str())?;
-            Some(vec!["il2cpp".into(), "meta".into(), meta.into(), "--json".into()])
+            Some(vec![
+                "il2cpp".into(),
+                "meta".into(),
+                meta.into(),
+                "--json".into(),
+            ])
         }
         "il2cpp_stubs" => {
             let binary = args
@@ -349,12 +354,7 @@ pub fn cli_args_for_tool(tool: &str, args: &Value) -> Option<Vec<String>> {
         }
         "process_step_into" => {
             let sid = sid?;
-            Some(vec![
-                "process".into(),
-                "step".into(),
-                sid,
-                "--json".into(),
-            ])
+            Some(vec!["process".into(), "step".into(), sid, "--json".into()])
         }
         "process_step_over" => {
             let sid = sid?;
@@ -633,8 +633,8 @@ impl McpStdioSession {
             if trimmed.is_empty() {
                 continue;
             }
-            let v: Value = serde_json::from_str(trimmed)
-                .map_err(|e| format!("mcp JSON: {e}: {trimmed}"))?;
+            let v: Value =
+                serde_json::from_str(trimmed).map_err(|e| format!("mcp JSON: {e}: {trimmed}"))?;
             if v.get("id") == Some(&want) {
                 return Ok(v);
             }
@@ -656,9 +656,7 @@ impl McpStdioSession {
         });
         writeln!(self.stdin, "{}", serde_json::to_string(&call).unwrap())
             .map_err(|e| format!("mcp write: {e}"))?;
-        self.stdin
-            .flush()
-            .map_err(|e| format!("mcp flush: {e}"))?;
+        self.stdin.flush().map_err(|e| format!("mcp flush: {e}"))?;
         let resp = self.read_response_for(id)?;
         extract_tools_call_text(&resp)
     }
@@ -762,7 +760,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(args[0], "xrefs");
-        assert!(args.iter().any(|a| a == "--skip-stubs" || a == "-skip-stubs"));
+        assert!(args
+            .iter()
+            .any(|a| a == "--skip-stubs" || a == "-skip-stubs"));
         assert!(args.iter().any(|a| a == "--classify" || a == "-classify"));
         assert!(args.iter().any(|a| a == "--json" || a == "-json"));
     }

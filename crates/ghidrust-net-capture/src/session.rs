@@ -4,6 +4,7 @@ use crate::acq::{
     enumerate_os_ifaces, open_live, CaptureBackend, CaptureError, LiveStubBackend, ReplayBackend,
 };
 use crate::file::{write_frames, CAPTURE_MAGIC};
+use ghidrust_net_attr::{list_connections, owner_for_flow, ConnFilter};
 use ghidrust_net_flow::{CaptureFilter, FlowTable, Frame};
 use ghidrust_net_schema::{AttributedFlow, CaptureSessionInfo, Owner};
 use serde::{Deserialize, Serialize};
@@ -75,14 +76,20 @@ pub fn list_interfaces() -> Vec<serde_json::Value> {
                 "name": i.name,
                 "description": i.description,
                 "ipv4": i.ipv4,
+                "ips": i.ips,
                 "guid": i.guid,
-                "kind": "os",
+                "up": i.up,
+                "loopback": i.loopback,
+                "kind": if i.loopback { "loopback" } else { "os" },
             })
         })
         .collect();
     v.push(serde_json::json!({
         "name": "replay",
         "description": "Fixture replay backend",
+        "ips": [],
+        "up": true,
+        "loopback": false,
         "kind": "replay",
     }));
     v
@@ -189,13 +196,29 @@ fn capture_pump(session_id: &str) -> Result<(), CaptureError> {
         if s.finished {
             return Ok(());
         }
-        let frames = if let Some(b) = s.replay.as_mut() {
+        let mut frames = if let Some(b) = s.replay.as_mut() {
             b.poll_frames()?
         } else if let Some(b) = s.live.as_mut() {
             b.poll_frames()?
         } else {
             Vec::new()
         };
+        if !frames.is_empty() {
+            if let Ok(conns) = list_connections(&ConnFilter::default()) {
+                for f in &mut frames {
+                    if f.owner.is_none() {
+                        f.owner = owner_for_flow(
+                            &conns,
+                            &f.proto,
+                            &f.src,
+                            f.src_port,
+                            &f.dst,
+                            f.dst_port,
+                        );
+                    }
+                }
+            }
+        }
         for f in frames {
             if !s.filter.matches_frame(&f) {
                 continue;
@@ -211,6 +234,19 @@ fn capture_pump(session_id: &str) -> Result<(), CaptureError> {
             s.frames.push(f);
         }
         Ok(())
+    })
+}
+
+/// Frames currently buffered for this session (after pump). Used by live IDS.
+pub fn capture_frames(session_id: &str) -> Result<Vec<Frame>, CaptureError> {
+    let _ = capture_pump(session_id);
+    with_sessions(|m| {
+        m.get(session_id)
+            .map(|s| s.frames.clone())
+            .ok_or_else(|| CaptureError {
+                code: "not_found".into(),
+                message: "unknown session".into(),
+            })
     })
 }
 

@@ -3,7 +3,7 @@
 //! One path for every appearance — swap designs by editing packs in
 //! `ghidrust_core::theme_spec`, not by forking this file.
 
-use eframe::egui::{self, Color32, Margin, Shadow, Visuals};
+use eframe::egui::{self, Color32, Margin, RichText, Shadow, Visuals};
 use ghidrust_core::{
     theme_spec, theme_tokens, ActiveFg, ActiveFill, AppearanceTheme, ElevationShadow, HoverFill,
     M3Tokens, ThemeMode, ThemeSpec,
@@ -22,6 +22,157 @@ pub fn spec(appearance: AppearanceTheme, theme: ThemeMode) -> ThemeSpec {
 /// Whether egui should start from dark visuals for this appearance + mode.
 pub fn prefers_dark_visuals(appearance: AppearanceTheme, theme: ThemeMode) -> bool {
     theme_spec(appearance, theme).dark_base
+}
+
+/// Material 3 structure sizes (dp). Component corners stay on [`M3Tokens::corner_radius`].
+pub const RAIL_WIDTH: f32 = 80.0;
+pub const TOUCH_TARGET: f32 = 48.0;
+pub const STATE_LAYER: f32 = 40.0;
+pub const ICON_SIZE: f32 = 24.0;
+pub const RAIL_INDICATOR_W: f32 = 56.0;
+pub const RAIL_INDICATOR_H: f32 = 32.0;
+pub const RAIL_ITEM_H: f32 = 72.0;
+pub const TOP_APP_BAR_H: f32 = 64.0;
+pub const SEARCH_FIELD_H: f32 = 56.0;
+pub const LIST_ROW_TWO: f32 = 64.0;
+pub const LIST_PADDING: f32 = 16.0;
+/// M3 shape extra-large. Dialogs and the search sheet use this; buttons and inputs use the theme token.
+pub const SHAPE_EXTRA_LARGE: u8 = 28;
+
+pub const TYPE_TITLE_LARGE: f32 = 22.0;
+pub const TYPE_TITLE_MEDIUM: f32 = 16.0;
+pub const TYPE_BODY_MEDIUM: f32 = 14.0;
+pub const TYPE_LABEL_MEDIUM: f32 = 12.0;
+pub const TYPE_LABEL_SMALL: f32 = 11.0;
+
+/// Full corner radius for a pill or circular state layer of `diameter` dp.
+pub fn pill_radius(diameter: f32) -> u8 {
+    (diameter * 0.5).round().clamp(0.0, 255.0) as u8
+}
+
+pub fn title_large(text: impl Into<String>, color: Color32) -> RichText {
+    RichText::new(text.into())
+        .size(TYPE_TITLE_LARGE)
+        .color(color)
+}
+
+pub fn title_medium(text: impl Into<String>, color: Color32) -> RichText {
+    RichText::new(text.into())
+        .size(TYPE_TITLE_MEDIUM)
+        .color(color)
+}
+
+pub fn body_medium(text: impl Into<String>, color: Color32) -> RichText {
+    RichText::new(text.into())
+        .size(TYPE_BODY_MEDIUM)
+        .color(color)
+}
+
+pub fn label_medium(text: impl Into<String>, color: Color32) -> RichText {
+    RichText::new(text.into())
+        .size(TYPE_LABEL_MEDIUM)
+        .color(color)
+}
+
+/// Hover and pressed fills already compiled by [`apply_spec`].
+pub fn state_fill(ui: &egui::Ui, resp: &egui::Response) -> Option<Color32> {
+    if resp.is_pointer_button_down_on() {
+        Some(ui.visuals().widgets.active.bg_fill)
+    } else if resp.hovered() || resp.highlighted() {
+        Some(ui.visuals().widgets.hovered.bg_fill)
+    } else {
+        None
+    }
+}
+
+pub struct RowColors {
+    pub text: Color32,
+    pub support: Color32,
+    pub primary_container: Color32,
+    pub on_primary_container: Color32,
+}
+
+/// M3 list row. Actions are at least 48dp. One primary row uses `primary_container`.
+pub fn list_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    supporting: Option<&str>,
+    monospace_label: bool,
+    primary: bool,
+    colors: &RowColors,
+) -> egui::Response {
+    let h = if supporting.is_some() {
+        LIST_ROW_TWO
+    } else {
+        TOUCH_TARGET
+    };
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
+    let fill = if primary {
+        colors.primary_container
+    } else if let Some(layer) = state_fill(ui, &resp) {
+        layer
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        let radius = ui.visuals().widgets.inactive.corner_radius;
+        ui.painter().rect_filled(rect, radius, fill);
+    }
+    let ink = if primary {
+        colors.on_primary_container
+    } else {
+        colors.text
+    };
+    let support_ink = if primary {
+        colors.on_primary_container
+    } else {
+        colors.support
+    };
+    let font = if monospace_label {
+        egui::FontId::monospace(TYPE_BODY_MEDIUM)
+    } else {
+        egui::FontId::proportional(TYPE_BODY_MEDIUM)
+    };
+    let painter = ui.painter();
+    if supporting.is_some() {
+        painter.text(
+            rect.left_top() + egui::vec2(LIST_PADDING, TYPE_LABEL_MEDIUM),
+            egui::Align2::LEFT_TOP,
+            label,
+            font,
+            ink,
+        );
+        if let Some(sub) = supporting {
+            painter.text(
+                rect.left_bottom() + egui::vec2(LIST_PADDING, -TYPE_LABEL_SMALL),
+                egui::Align2::LEFT_BOTTOM,
+                sub,
+                egui::FontId::proportional(TYPE_LABEL_MEDIUM),
+                support_ink,
+            );
+        }
+    } else {
+        painter.text(
+            rect.left_center() + egui::vec2(LIST_PADDING, 0.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font,
+            ink,
+        );
+    }
+    resp
+}
+
+/// Outline-variant hairline. Callers pass the token color.
+pub fn hairline(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        egui::Stroke::new(1.0, color),
+    );
 }
 
 fn margin_xy(xy: [f32; 2]) -> Margin {
@@ -83,7 +234,7 @@ pub fn apply_spec(ctx: &egui::Context, spec: &ThemeSpec) {
     v.hyperlink_color = rgb(t.primary);
     v.warn_fg_color = rgb(t.error);
     v.error_fg_color = rgb(t.error);
-    v.window_corner_radius = corner;
+    v.window_corner_radius = egui::CornerRadius::same(SHAPE_EXTRA_LARGE);
     v.menu_corner_radius = corner;
 
     v.popup_shadow = match spec.elevation.popup_shadow {
@@ -162,7 +313,20 @@ mod tests {
     }
 
     #[test]
+    fn prefers_dark_visuals_quiet() {
+        assert!(prefers_dark_visuals(
+            AppearanceTheme::Quiet,
+            ThemeMode::Dark
+        ));
+        assert!(!prefers_dark_visuals(
+            AppearanceTheme::Quiet,
+            ThemeMode::Light
+        ));
+    }
+
+    #[test]
     fn apply_spec_is_appearance_agnostic() {
+        let _ = spec(AppearanceTheme::Quiet, ThemeMode::Dark);
         let _ = spec(AppearanceTheme::ClassicGhidrust, ThemeMode::Dark);
         let _ = spec(AppearanceTheme::Modern, ThemeMode::Light);
         let _ = spec(AppearanceTheme::FutureConsole, ThemeMode::Dark);

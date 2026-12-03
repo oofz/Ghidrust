@@ -2,8 +2,8 @@
 //! Source paths: https://github.com/google/material-design-icons (Apache-2.0).
 //! No emoji. No extra icon crates — paths are inlined and stroked/filled via Painter.
 
-use ghidrust_core::FibScale;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use ghidrust_core::FibScale;
 
 /// Material Icons 24dp viewBox.
 const VB: f32 = 24.0;
@@ -18,6 +18,20 @@ pub enum M3Icon {
     RadioUnchecked,
     /// material: play_arrow (active / current file)
     PlayArrow,
+    /// Chip / integrated circuit (Reverse).
+    Chip,
+    /// Shield (Defend).
+    Shield,
+    /// Four-point spark (Agent).
+    Spark,
+    /// Magnifying glass.
+    Search,
+    /// Notification bell.
+    Bell,
+    /// Settings gear.
+    Gear,
+    /// Hexagon mark.
+    Hex,
 }
 
 /// Paint a Material 3 icon at the cursor; advances UI by `size`.
@@ -27,6 +41,25 @@ pub fn m3_icon(ui: &mut Ui, icon: M3Icon, size: f32, color: Color32) -> egui::Re
         paint_icon(ui.painter(), rect, icon, color);
     }
     response
+}
+
+/// Paint an icon inside an existing rect (no extra allocation).
+pub fn m3_icon_in(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Color32) {
+    paint_icon(painter, rect, icon, color);
+}
+
+/// M3 icon button: 48dp target, circular state layer from [`crate::theme::apply_spec`].
+pub fn m3_icon_button(ui: &mut Ui, icon: M3Icon, tint: Color32) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::splat(crate::theme::TOUCH_TARGET), Sense::click());
+    if let Some(fill) = crate::theme::state_fill(ui, &resp) {
+        let layer = Rect::from_center_size(rect.center(), Vec2::splat(crate::theme::STATE_LAYER));
+        let radius = egui::CornerRadius::same(crate::theme::pill_radius(crate::theme::STATE_LAYER));
+        ui.painter().rect_filled(layer, radius, fill);
+    }
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(crate::theme::ICON_SIZE));
+    m3_icon_in(ui.painter(), icon_rect, icon, tint);
+    resp
 }
 
 fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Color32) {
@@ -84,6 +117,141 @@ fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Color32)
                 pts.to_vec(),
                 color,
                 Stroke::NONE,
+            ));
+        }
+        M3Icon::Chip => {
+            let body = [
+                map(7.0, 7.0),
+                map(17.0, 7.0),
+                map(17.0, 17.0),
+                map(7.0, 17.0),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                body.to_vec(),
+                color.gamma_multiply(0.28),
+                stroke,
+            ));
+            let die = [
+                map(10.0, 10.0),
+                map(14.0, 10.0),
+                map(14.0, 14.0),
+                map(10.0, 14.0),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                die.to_vec(),
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            let pins = [
+                (4.0, 9.0, 7.0, 9.0),
+                (4.0, 12.0, 7.0, 12.0),
+                (4.0, 15.0, 7.0, 15.0),
+                (17.0, 9.0, 20.0, 9.0),
+                (17.0, 12.0, 20.0, 12.0),
+                (17.0, 15.0, 20.0, 15.0),
+                (9.0, 4.0, 9.0, 7.0),
+                (12.0, 4.0, 12.0, 7.0),
+                (15.0, 4.0, 15.0, 7.0),
+                (9.0, 17.0, 9.0, 20.0),
+                (12.0, 17.0, 12.0, 20.0),
+                (15.0, 17.0, 15.0, 20.0),
+            ];
+            for (x1, y1, x2, y2) in pins {
+                painter.line_segment([map(x1, y1), map(x2, y2)], stroke);
+            }
+        }
+        M3Icon::Shield => {
+            let pts = [
+                map(12.0, 2.5),
+                map(5.0, 5.5),
+                map(5.0, 11.0),
+                map(12.0, 21.0),
+                map(19.0, 11.0),
+                map(19.0, 5.5),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                pts.to_vec(),
+                color.gamma_multiply(0.35),
+                stroke,
+            ));
+        }
+        M3Icon::Spark => {
+            let vertical = [
+                map(12.0, 2.5),
+                map(14.2, 12.0),
+                map(12.0, 21.5),
+                map(9.8, 12.0),
+            ];
+            let horizontal = [
+                map(2.5, 12.0),
+                map(12.0, 14.2),
+                map(21.5, 12.0),
+                map(12.0, 9.8),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                vertical.to_vec(),
+                color,
+                Stroke::NONE,
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                horizontal.to_vec(),
+                color,
+                Stroke::NONE,
+            ));
+        }
+        M3Icon::Search => {
+            let c = map(10.5, 10.5);
+            let r = (s / VB) * 6.0;
+            painter.circle_stroke(c, r, stroke);
+            painter.line_segment([map(15.0, 15.0), map(20.5, 20.5)], stroke);
+        }
+        M3Icon::Bell => {
+            let pts = [
+                map(12.0, 3.5),
+                map(8.0, 8.5),
+                map(7.0, 15.0),
+                map(4.5, 17.5),
+                map(19.5, 17.5),
+                map(17.0, 15.0),
+                map(16.0, 8.5),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                pts.to_vec(),
+                color.gamma_multiply(0.35),
+                stroke,
+            ));
+            painter.circle_filled(map(12.0, 20.0), (s / VB) * 1.6, color);
+        }
+        M3Icon::Gear => {
+            let c = map(12.0, 12.0);
+            let unit = s / VB;
+            painter.circle_stroke(c, unit * 3.0, stroke);
+            painter.circle_stroke(c, unit * 6.2, stroke);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let (sa, ca) = a.sin_cos();
+                painter.line_segment(
+                    [
+                        map(12.0 + 5.2 * ca, 12.0 + 5.2 * sa),
+                        map(12.0 + 9.4 * ca, 12.0 + 9.4 * sa),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        M3Icon::Hex => {
+            let pts = [
+                map(12.0, 3.2),
+                map(19.6, 7.6),
+                map(19.6, 16.4),
+                map(12.0, 20.8),
+                map(4.4, 16.4),
+                map(4.4, 7.6),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                pts.to_vec(),
+                color.gamma_multiply(0.22),
+                stroke,
             ));
         }
     }

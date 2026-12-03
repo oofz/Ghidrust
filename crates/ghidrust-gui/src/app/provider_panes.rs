@@ -2,24 +2,23 @@
 //!
 //! Extracted per demonolith Wave 4.
 
-use ghidrust_core::ThemeDensity;
 use super::{render_call_tree_node, GhidrustApp};
 use crate::dock_tabs::DockTab;
 use crate::graphs::{
     build_incoming_tree, build_outgoing_tree, data_xrefs_to, layout_call_graph,
     layout_function_graph, render_call_graph, render_function_graph, FunctionGraphLayout,
 };
-use crate::menu_actions::STAGE0_MAX_INSNS;
 use crate::layout_tokens::WinTier;
-use crate::panes::{BookmarkKind, PaneKind};
+use crate::menu_actions::STAGE0_MAX_INSNS;
+use crate::panes::{catalog_heading, BookmarkKind, PaneKind};
 use crate::scripts::{
     render_mcp_repl, render_script_manager, render_text_editor, TextEditorRequest,
 };
 use eframe::egui::{self, Color32};
 use ghidrust_core::CommentKind;
+use ghidrust_core::ThemeDensity;
 
 impl GhidrustApp {
-
     /// render every currently open floating provider pane.
     ///
     /// Panes render either real Stage-0 content (Bookmarks, Memory Map, Functions,
@@ -218,7 +217,11 @@ impl GhidrustApp {
                 // Agent Friction Closure §13 — tool panes (real backends).
                 PaneKind::Il2cppMetadata => {
                     win.default_size(WinTier::Lg.size(&d)).show(ctx, |ui| {
-                        crate::tool_panes::ui_il2cpp_metadata(ui, &mut self.tool_panes.il2cpp_meta, muted);
+                        crate::tool_panes::ui_il2cpp_metadata(
+                            ui,
+                            &mut self.tool_panes.il2cpp_meta,
+                            muted,
+                        );
                     });
                 }
                 PaneKind::Il2cppMethods => {
@@ -323,14 +326,12 @@ impl GhidrustApp {
 
     /// `` — CFG vertex/edge layout for the current function.
     fn ui_function_graph_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
-        ui.heading("Function Graph");
-        ui.small(
-            egui::RichText::new(
-                "FunctionGraphPlugin analog · Stage-0 CFG from ghidrust-decomp::decompile_at",
-            )
-            .color(muted),
+        catalog_heading(
+            ui,
+            "Function Graph",
+            "FunctionGraphPlugin analog · Stage-0 CFG from ghidrust-decomp::decompile_at",
+            muted,
         );
-        ui.separator();
 
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
@@ -398,12 +399,10 @@ impl GhidrustApp {
         );
         let (blocks, edges) = layout_function_graph(prog, entry, STAGE0_MAX_INSNS, algo, rect);
         if blocks.is_empty() {
-            ui.painter().rect_stroke(
-                rect,
-                4.0,
-                egui::Stroke::new(1.0, muted),
-                egui::StrokeKind::Middle,
-            );
+            let corner = ui.visuals().widgets.noninteractive.corner_radius;
+            let stroke = ui.visuals().widgets.inactive.bg_stroke;
+            ui.painter()
+                .rect_stroke(rect, corner, stroke, egui::StrokeKind::Middle);
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -421,14 +420,12 @@ impl GhidrustApp {
 
     /// `` — level-based directed graph.
     fn ui_function_call_graph_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
-        ui.heading("Function Call Graph");
-        ui.small(
-            egui::RichText::new(
-                "FunctionCallGraphPlugin analog · levels expanded from analyzer references",
-            )
-            .color(muted),
+        catalog_heading(
+            ui,
+            "Function Call Graph",
+            "FunctionCallGraphPlugin analog · levels expanded from analyzer references",
+            muted,
         );
-        ui.separator();
 
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
@@ -479,12 +476,10 @@ impl GhidrustApp {
             self.graph_state.call_graph_levels_out,
             rect,
         );
-        ui.painter().rect_stroke(
-            rect,
-            4.0,
-            egui::Stroke::new(1.0, muted),
-            egui::StrokeKind::Middle,
-        );
+        let corner = ui.visuals().widgets.noninteractive.corner_radius;
+        let stroke = ui.visuals().widgets.inactive.bg_stroke;
+        ui.painter()
+            .rect_stroke(rect, corner, stroke, egui::StrokeKind::Middle);
         if verts.is_empty() {
             ui.painter().text(
                 rect.center(),
@@ -503,14 +498,12 @@ impl GhidrustApp {
 
     /// `` — incoming callers / outgoing callees GTree pair.
     fn ui_function_call_trees_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
-        ui.heading("Function Call Trees");
-        ui.small(
-            egui::RichText::new(
-                "CallTreePlugin analog · Incoming / Outgoing GTrees over analyzer refs",
-            )
-            .color(muted),
+        catalog_heading(
+            ui,
+            "Function Call Trees",
+            "CallTreePlugin analog · Incoming / Outgoing GTrees over analyzer refs",
+            muted,
         );
-        ui.separator();
 
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
@@ -620,12 +613,12 @@ impl GhidrustApp {
 
     /// `` header — Shannon-entropy strip across mapped blocks.
     fn ui_entropy_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
-        ui.heading("Entropy");
-        ui.small(
-            egui::RichText::new("EntropyPlugin analog · Shannon bits/byte over 256-byte windows")
-                .color(muted),
+        catalog_heading(
+            ui,
+            "Entropy",
+            "EntropyPlugin analog · Shannon bits/byte over 256-byte windows",
+            muted,
         );
-        ui.separator();
         let Some(prog) = self.program.as_ref() else {
             ui.weak("No program loaded.");
             return;
@@ -635,10 +628,19 @@ impl GhidrustApp {
             "{} windows sampled (256 bytes each)",
             samples.len()
         ));
-        let clicked_e =
-            crate::entropy::render_entropy_strip(ui, &samples, muted, self.listing_focus_va, primary);
+        let clicked_e = crate::entropy::render_entropy_strip(
+            ui,
+            &samples,
+            muted,
+            self.listing_focus_va,
+            primary,
+        );
         ui.add_space(ThemeDensity::FIB_DESKTOP.space_sm);
-        ui.label(egui::RichText::new("Overview").strong().color(muted));
+        ui.label(
+            egui::RichText::new("Overview")
+                .strong()
+                .color(ui.visuals().text_color()),
+        );
         let clicked_o = crate::entropy::render_overview_strip(
             ui,
             prog,
@@ -683,16 +685,31 @@ impl GhidrustApp {
 
     // ── Scripts & interpreters ───────────────────────────
 
-    fn ui_script_manager_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
+    pub(super) fn ui_script_manager_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        muted: Color32,
+        primary: Color32,
+    ) {
         if let Some(run) = render_script_manager(&mut self.script_manager, ui, muted, primary) {
-            let preview = self.script_manager.last_result.chars().take(240).collect::<String>();
+            let preview = self
+                .script_manager
+                .last_result
+                .chars()
+                .take(240)
+                .collect::<String>();
             let msg = format!("Script Manager · ran `{run}` → {preview}");
             self.status = format!("Script Manager · ran `{run}`");
             self.log(msg);
         }
     }
 
-    fn ui_text_editor_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
+    pub(super) fn ui_text_editor_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        muted: Color32,
+        primary: Color32,
+    ) {
         let req = render_text_editor(&mut self.text_editor, ui, muted, primary);
         match req {
             TextEditorRequest::None => {}
@@ -727,18 +744,25 @@ impl GhidrustApp {
         }
     }
 
-    fn ui_mcp_repl_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
+    pub(super) fn ui_mcp_repl_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
         render_mcp_repl(&mut self.mcp_repl, ui, muted, primary);
     }
 
     // ── Debugger tool ──────────────────────────────────
 
     fn draw_debugger_panes(&mut self, ctx: &egui::Context, muted: Color32) {
+        // Debug workspace paints the session and the launch dialog itself.
+        if self.workspace == super::ws_shell::Workspace::Debug {
+            return;
+        }
         crate::debugger::draw_host(ctx, &mut self.debugger, muted);
     }
 
     fn draw_network_panes(&mut self, ctx: &egui::Context, muted: Color32) {
-        crate::network::draw_host(ctx, &mut self.network, muted);
+        // Defend workspace paints the network body. Keep the floating host otherwise.
+        if self.workspace != super::ws_shell::Workspace::Defend {
+            crate::network::draw_host(ctx, &mut self.network, muted);
+        }
         if let Some(path) = self.network.take_pending_load() {
             match self.load_binary(path) {
                 Ok(()) => {
@@ -746,10 +770,27 @@ impl GhidrustApp {
                     self.status = format!("{} — opened from Network Dig", self.status);
                 }
                 Err(e) => {
+                    self.network.clear_pending_decompile();
                     self.network.last_error = Some(e.clone());
                     self.status = format!("Network Dig open failed: {e}");
                     self.log_error(self.status.clone());
                 }
+            }
+        }
+        let pending_decomp = self
+            .network
+            .decompile_target()
+            .map(|(image, addrs)| (image.to_string(), addrs.first().copied()));
+        if let Some((image, Some(va))) = pending_decomp {
+            let name_ok = self.program.as_ref().is_some_and(|p| {
+                std::path::Path::new(&image)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&p.name))
+            });
+            if name_ok && self.path_input.eq_ignore_ascii_case(&image) {
+                self.network.take_pending_decompile_addrs();
+                self.focus_function(va);
             }
         }
         if self.network.take_pending_focus_debugger() {
@@ -758,5 +799,4 @@ impl GhidrustApp {
     }
 
     // ── Docking / layouts / Configure ────────────────
-
 }

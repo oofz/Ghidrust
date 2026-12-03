@@ -11,7 +11,9 @@ use ghidrust_net_rules::{
     addr_matches, compile_rules, load_rule_pack, port_matches, CompiledRuleset, ContentOpt,
     DetectOp, Rule,
 };
-use ghidrust_net_schema::{Alert, FlowKey, Owner};
+use ghidrust_net_attr::{list_connections, owner_for_flow, ConnFilter};
+use ghidrust_net_schema::{Alert, ConnectionView, FlowKey, Owner};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -66,7 +68,14 @@ pub fn detect_capture_file(
     attr_owners: &[(FlowKey, Owner)],
 ) -> Result<Vec<Alert>, String> {
     let frames = ghidrust_net_capture_replay::read_frames(capture_path)?;
-    detect_frames(&frames, rules, attr_owners)
+    let joined;
+    let owners = if attr_owners.is_empty() {
+        joined = attr_owners_from_host(&frames);
+        joined.as_slice()
+    } else {
+        attr_owners
+    };
+    detect_frames(&frames, rules, owners)
 }
 
 /// Detect without depending on capture crate at type level for unit tests — frames supplied.
@@ -74,6 +83,100 @@ pub fn detect_frames(
     frames: &[Frame],
     rules: &CompiledRuleset,
     attr_owners: &[(FlowKey, Owner)],
+) -> Result<Vec<Alert>, String> {
+    detect_frames_inner(frames, rules, attr_owners, true)
+}
+
+fn flow_eq(a: &FlowKey, b: &FlowKey) -> bool {
+    a.proto.eq_ignore_ascii_case(&b.proto)
+        && a.src == b.src
+        && a.src_port == b.src_port
+        && a.dst == b.dst
+        && a.dst_port == b.dst_port
+}
+
+fn flow_rev(a: &FlowKey, b: &FlowKey) -> bool {
+    a.proto.eq_ignore_ascii_case(&b.proto)
+        && a.src == b.dst
+        && a.src_port == b.dst_port
+        && a.dst == b.src
+        && a.dst_port == b.src_port
+}
+
+fn resolve_owner(f: &Frame, key: &FlowKey, attr_owners: &[(FlowKey, Owner)]) -> Option<Owner> {
+    if f.owner.is_some() {
+        return f.owner.clone();
+    }
+    if let Some((_, o)) = attr_owners
+        .iter()
+        .find(|(k, _)| flow_eq(k, key) || flow_rev(k, key))
+    {
+        return Some(o.clone());
+    }
+    attr_owners
+        .iter()
+        .find(|(k, _)| {
+            (k.dst == key.dst && k.dst_port == key.dst_port)
+                || (k.src == key.dst && k.src_port == key.dst_port)
+                || (k.dst == key.src && k.dst_port == key.src_port)
+        })
+        .map(|(_, o)| o.clone())
+}
+
+/// Join live host sockets onto frames (best-effort). Empty if attribution fails.
+pub fn attr_owners_from_conns(frames: &[Frame], conns: &[ConnectionView]) -> Vec<(FlowKey, Owner)> {
+    let mut out = Vec::new();
+    for f in frames {
+        if let Some(o) = owner_for_flow(conns, &f.proto, &f.src, f.src_port, &f.dst, f.dst_port) {
+            out.push((
+                FlowKey {
+                    proto: f.proto.clone(),
+                    src: f.src.clone(),
+                    dst: f.dst.clone(),
+                    src_port: f.src_port,
+                    dst_port: f.dst_port,
+                },
+                o,
+            ));
+        }
+    }
+    out
+}
+
+pub fn attr_owners_from_host(frames: &[Frame]) -> Vec<(FlowKey, Owner)> {
+    let conns = list_connections(&ConnFilter::default()).unwrap_or_default();
+    attr_owners_from_conns(frames, &conns)
+}
+
+/// Incremental detect: does not clear LAST_ALERTS; skips `(sid, flow)` already in `seen`.
+pub fn detect_new_frames(
+    frames: &[Frame],
+    rules: &CompiledRuleset,
+    attr_owners: &[(FlowKey, Owner)],
+    seen: &mut HashSet<(u32, FlowKey)>,
+) -> Result<Vec<Alert>, String> {
+    let all = detect_frames_inner(frames, rules, attr_owners, false)?;
+    let mut out = Vec::new();
+    for a in all {
+        let Some(k) = a.flow_key.clone() else {
+            continue;
+        };
+        let key = (a.sid, k);
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.insert(key);
+        LAST_ALERTS.get().push(a.clone());
+        out.push(a);
+    }
+    Ok(out)
+}
+
+fn detect_frames_inner(
+    frames: &[Frame],
+    rules: &CompiledRuleset,
+    attr_owners: &[(FlowKey, Owner)],
+    reset_buf: bool,
 ) -> Result<Vec<Alert>, String> {
     let mut table = FlowTable::new();
     for f in frames {
@@ -97,12 +200,7 @@ pub fn detect_frames(
                 src_port: f.src_port,
                 dst_port: f.dst_port,
             };
-            let owner = f.owner.clone().or_else(|| {
-                attr_owners
-                    .iter()
-                    .find(|(k, _)| k.src == key.src || k.dst == key.dst)
-                    .map(|(_, o)| o.clone())
-            });
+            let owner = resolve_owner(f, &key, attr_owners);
             if alerts
                 .iter()
                 .any(|a| a.sid == rule.sid && a.flow_key.as_ref() == Some(&key))
@@ -130,13 +228,16 @@ pub fn detect_frames(
                 timestamp_ms: f.ts_ms,
                 host: None,
                 ioc,
+                summary: None,
             });
         }
     }
-    let buf = LAST_ALERTS.get();
-    buf.clear();
-    for a in &alerts {
-        buf.push(a.clone());
+    if reset_buf {
+        let buf = LAST_ALERTS.get();
+        buf.clear();
+        for a in &alerts {
+            buf.push(a.clone());
+        }
     }
     Ok(alerts)
 }
@@ -806,5 +907,46 @@ alert tls any any -> any any (msg:"sni"; tls.sni; content:"evil.example"; sid:20
             owner: None,
         }];
         let _ = detect_frames(&frames, &rules, &[]).unwrap();
+    }
+
+    #[test]
+    fn attr_owners_stamp_alert() {
+        use ghidrust_net_schema::{Confidence, ConnectionView};
+        let rules = compile_rules_text(
+            r#"alert tcp any any -> any any (msg:"x"; content:"HELLO"; sid:9;)"#,
+        )
+        .unwrap();
+        let frames = vec![Frame {
+            ts_ms: 1,
+            proto: "tcp".into(),
+            src: "10.0.0.2".into(),
+            dst: "8.8.8.8".into(),
+            src_port: 12345,
+            dst_port: 80,
+            payload: b"HELLO".to_vec(),
+            tcp_seq: None,
+            tcp_ack: None,
+            tcp_flags: None,
+            owner: None,
+        }];
+        let conns = vec![ConnectionView {
+            proto: "tcp".into(),
+            local: "10.0.0.2:12345".into(),
+            remote: "8.8.8.8:80".into(),
+            state: "established".into(),
+            pid: 7,
+            pid_confidence: Confidence::Exact,
+            image_path: Some(r"C:\tmp\sample.exe".into()),
+            image_confidence: Confidence::Exact,
+        }];
+        let owners = attr_owners_from_conns(&frames, &conns);
+        let alerts = detect_frames(&frames, &rules, &owners).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(
+            alerts[0].owner.as_ref().and_then(|o| o.image_path.as_deref()),
+            Some(r"C:\tmp\sample.exe")
+        );
+        let none = detect_frames(&frames, &rules, &[]).unwrap();
+        assert!(none[0].owner.is_none());
     }
 }

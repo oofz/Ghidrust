@@ -411,9 +411,7 @@ pub fn occurrences_of<'a>(lines: &'a [DecompLine], text: &str) -> Vec<(usize, us
     let mut hits = Vec::new();
     for line in lines {
         for (ti, tok) in line.tokens.iter().enumerate() {
-            if tok.text == text
-                && !matches!(tok.kind, TokenKind::Whitespace | TokenKind::Syntax)
-            {
+            if tok.text == text && !matches!(tok.kind, TokenKind::Whitespace | TokenKind::Syntax) {
                 hits.push((line.line, ti));
             }
         }

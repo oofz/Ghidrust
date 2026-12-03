@@ -7,8 +7,8 @@
 //!
 //! Source anchors: see internal UI notes § 1.1 and § 1.2.
 
-use ghidrust_core::FibScale;
 use eframe::egui::{Color32, RichText, Ui};
+use ghidrust_core::FibScale;
 
 /// One provider (window / dockable pane).
 ///
@@ -461,11 +461,38 @@ pub struct Bookmark {
     pub description: String,
 }
 
+/// Title block for a catalog pane.
+///
+/// Fill, stroke, and title color come from the egui visuals `apply_spec`
+/// already installed. Quiet is the default pack; this does not hardcode it.
+pub fn catalog_heading(ui: &mut Ui, title: &str, blurb: &str, muted: Color32) {
+    let pad = ui.spacing().item_spacing.y;
+    let width = ui.available_width();
+    eframe::egui::Frame::group(ui.style())
+        .inner_margin(eframe::egui::Margin::same(pad as i8))
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(ui.visuals().widgets.inactive.bg_stroke)
+        .show(ui, |ui| {
+            ui.set_min_width(width);
+            ui.label(
+                RichText::new(title)
+                    .strong()
+                    .color(ui.visuals().text_color()),
+            );
+            if !blurb.is_empty() {
+                ui.small(RichText::new(blurb).color(muted));
+            }
+        });
+}
+
 /// Render "backend pending" empty state for a pane; used by any provider without backing data.
 pub fn empty_state(ui: &mut Ui, kind: PaneKind, muted: Color32) {
-    ui.heading(kind.title());
-    ui.small(RichText::new(format!("Provider · {}", kind.plugin())).color(muted));
-    ui.separator();
+    catalog_heading(
+        ui,
+        kind.title(),
+        &format!("Provider · {}", kind.plugin()),
+        muted,
+    );
     ui.add_space(FibScale::XS);
     ui.label(
         RichText::new(backend_pending_message(kind))
@@ -577,7 +604,9 @@ mod tests {
         }
         for g in PaneKind::WINDOW_MENU_GROUPS {
             assert!(
-                PaneKind::ALL.iter().any(|k| k.window_menu_group() == Some(*g)),
+                PaneKind::ALL
+                    .iter()
+                    .any(|k| k.window_menu_group() == Some(*g)),
                 "empty Window menu group {g}"
             );
         }

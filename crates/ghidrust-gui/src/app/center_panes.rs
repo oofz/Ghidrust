@@ -2,32 +2,22 @@
 //!
 //! Extracted per demonolith Wave 5.
 
-use ghidrust_core::FibScale;
-use crate::layout_tokens::{FieldWidth, WinTier};
-use super::{
-    first_address_hint, first_scalar_hint, token_style, GhidrustApp,
-    NewTypeKind,
-};
-use crate::decrypt_ui::DecryptTab;
+use super::{first_address_hint, first_scalar_hint, token_style, GhidrustApp, NewTypeKind};
 use crate::decomp_tokens::TokenKind;
+use crate::decrypt_ui::DecryptTab;
 use crate::events::{EventSource, GhidrustEvent};
 use crate::icons::status_badge;
-use crate::listing::{
-    listing_matches, ui_search_bar, ui_toolbar, ListingRow,
-    ToolbarAction,
-};
-use crate::menu_actions::{
-    parse_address, DecompStage,
-    ListingSelection,
-};
+use crate::layout_tokens::{card_frame, FieldWidth, WinTier};
+use crate::listing::{listing_matches, ui_search_bar, ui_toolbar, ListingRow, ToolbarAction};
+use crate::menu_actions::{parse_address, DecompStage, ListingSelection};
 use crate::nav::NavLocation;
 use crate::panes::{BookmarkKind, PaneKind};
 use eframe::egui::{self, Color32};
-use ghidrust_core::{CommentKind, BUILTIN_TYPES, ThemeDensity};
+use ghidrust_core::FibScale;
+use ghidrust_core::{CommentKind, ThemeDensity, BUILTIN_TYPES};
 use std::collections::BTreeMap;
 
 impl GhidrustApp {
-
     pub(crate) fn ui_overview(&mut self, ui: &mut egui::Ui) {
         let t = self.tokens();
         let primary = Color32::from_rgb(t.primary[0], t.primary[1], t.primary[2]);
@@ -161,6 +151,7 @@ impl GhidrustApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(self.edit_dialog_frame(ctx))
                 .show(ctx, |ui| {
                     if let Some(va) = va {
                         ui.label(format!("Address: {va:#x}"));
@@ -205,6 +196,7 @@ impl GhidrustApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(self.edit_dialog_frame(ctx))
                 .show(ctx, |ui| {
                     if let Some(va) = va {
                         ui.label(format!("Address: {va:#x}"));
@@ -253,6 +245,7 @@ impl GhidrustApp {
                 .resizable(true)
                 .default_width(WinTier::Sm.width(&d))
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(self.edit_dialog_frame(ctx))
                 .show(ctx, |ui| {
                     if let Some(va) = va {
                         ui.label(format!("Address: {va:#x}"));
@@ -333,6 +326,7 @@ impl GhidrustApp {
                 .resizable(true)
                 .default_width(WinTier::Md.width(&d))
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(self.edit_dialog_frame(ctx))
                 .show(ctx, |ui| {
                     if let Some(entry) = entry {
                         ui.label(format!("Function entry: {entry:#x}"));
@@ -372,7 +366,10 @@ impl GhidrustApp {
 
         // DTM Apply-at-address dialog (separate module to avoid menu merge conflicts).
         {
-            let muted = Color32::from_rgb(0x9E, 0x9E, 0x9E);
+            let muted = {
+                let c = self.theme_spec().semantics.muted;
+                Color32::from_rgb(c[0], c[1], c[2])
+            };
             if let Some((va, type_name)) = crate::wire_dialogs::ui_apply_type_at_address(
                 ctx,
                 &mut self.apply_type_dialog,
@@ -396,6 +393,7 @@ impl GhidrustApp {
                 .resizable(true)
                 .default_width(WinTier::Md.width(&d))
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(self.edit_dialog_frame(ctx))
                 .show(ctx, |ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.new_type_dialog_name);
@@ -441,6 +439,7 @@ impl GhidrustApp {
                 .resizable(true)
                 .default_width(WinTier::Md.width(&d))
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(self.edit_dialog_frame(ctx))
                 .show(ctx, |ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.edit_type_dialog_name);
@@ -494,6 +493,7 @@ impl GhidrustApp {
                 .resizable(true)
                 .default_width(WinTier::Sm.width(&d))
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(self.edit_dialog_frame(ctx))
                 .show(ctx, |ui| {
                     if let Some(va) = va {
                         ui.small(format!("Apply target: {va:#x}"));
@@ -582,6 +582,12 @@ impl GhidrustApp {
 
     /// Data Type Manager tree (Built-In archive + Program archive).
     pub(crate) fn ui_dtm_pane(&mut self, ui: &mut egui::Ui) {
+        let frame = self.dtm_pane_frame(ui);
+        frame.show(ui, |ui| {
+        let fill_h = ui.available_height();
+        if fill_h.is_finite() {
+            ui.set_min_height(fill_h);
+        }
         ui.heading("Data Type Manager");
         ui.small(
             egui::RichText::new(
@@ -962,6 +968,28 @@ impl GhidrustApp {
                 self.log_error(self.status.clone());
             }
         }
+        });
+    }
+
+    fn dtm_pane_frame(&self, ui: &egui::Ui) -> egui::Frame {
+        let t = self.tokens();
+        let d = self.theme_spec().density;
+        let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+        card_frame(ui, &d)
+            .fill(rgb(t.surface_container_low))
+            .stroke(egui::Stroke::new(t.stroke_width, rgb(t.outline_variant)))
+            .corner_radius(egui::CornerRadius::same(t.corner_radius))
+    }
+
+    fn edit_dialog_frame(&self, ctx: &egui::Context) -> egui::Frame {
+        let t = self.tokens();
+        let d = self.theme_spec().density;
+        let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+        egui::Frame::window(&ctx.style())
+            .fill(rgb(t.surface_container_high))
+            .stroke(egui::Stroke::new(t.stroke_width, rgb(t.outline)))
+            .corner_radius(egui::CornerRadius::same(t.corner_radius))
+            .inner_margin(egui::Margin::same(d.space_lg as i8))
     }
 
     /// Listing center pane with real fields, margin markers, and flow arrows.
@@ -1360,7 +1388,11 @@ impl GhidrustApp {
                         .listing
                         .iter()
                         .find(|i| i.address == va)
-                        .and_then(|i| crate::menu_actions::extract_scalars(&i.operands).first().copied())
+                        .and_then(|i| {
+                            crate::menu_actions::extract_scalars(&i.operands)
+                                .first()
+                                .copied()
+                        })
                         .map(|v| format!("{v}"))
                         .unwrap_or_default();
                     self.show_equate_dialog = true;
@@ -1476,40 +1508,38 @@ impl GhidrustApp {
                 ui.small(&self.decomp_status);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(entry) = self.decomp_entry {
+                if self.decomp_entry.is_some() {
                     if ui
                         .small_button("Commit Params/Return")
                         .on_hover_text("Persist inferred params + return type as user edits")
                         .clicked()
                     {
-                        if let Err(e) = self.commit_params_return(entry) {
-                            self.status = format!("error: {e}");
-                            self.log_error(self.status.clone());
-                        }
+                        let ctx = ui.ctx().clone();
+                        super::ws_shell::invoke(self, "decomp.commit_params", &ctx);
                     }
                     if ui
                         .small_button("Commit Locals")
                         .on_hover_text("Persist inferred stack locals as user edits")
                         .clicked()
                     {
-                        if let Err(e) = self.commit_locals(entry) {
-                            self.status = format!("error: {e}");
-                            self.log_error(self.status.clone());
-                        }
+                        let ctx = ui.ctx().clone();
+                        super::ws_shell::invoke(self, "decomp.commit_locals", &ctx);
                     }
                     if ui
                         .small_button("Edit signature…")
                         .on_hover_text("Edit function signature")
                         .clicked()
                     {
-                        self.open_signature_dialog(entry);
+                        let ctx = ui.ctx().clone();
+                        super::ws_shell::invoke(self, "decomp.edit_signature", &ctx);
                     }
                     if ui
                         .small_button("Rename function…")
                         .on_hover_text("Rename this function (L)")
                         .clicked()
                     {
-                        self.open_rename_dialog(entry);
+                        let ctx = ui.ctx().clone();
+                        super::ws_shell::invoke(self, "decomp.rename_function", &ctx);
                     }
                 }
             });

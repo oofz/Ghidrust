@@ -6,11 +6,10 @@
 //! - **MCP REPL** — line-oriented `tool_name` / `tool_name {json}` → MCP/CLI.
 
 use crate::layout_tokens::FieldWidth;
-use ghidrust_core::ThemeDensity;
-use crate::mcp_host::{
-    invoke_tool, invoke_tool_with_session, parse_tool_line, McpStdioSession,
-};
+use crate::mcp_host::{invoke_tool, invoke_tool_with_session, parse_tool_line, McpStdioSession};
+use crate::panes::catalog_heading;
 use eframe::egui::{self, Color32, Ui};
+use ghidrust_core::ThemeDensity;
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -455,14 +454,12 @@ pub fn render_script_manager(
     muted: Color32,
     primary: Color32,
 ) -> Option<String> {
-    ui.heading("Script Manager");
-    ui.small(
-        egui::RichText::new(
-            "Script Manager · Ghidrust MCP tools (non-network) · Run → ghidrust CLI / mcp",
-        )
-        .color(muted),
+    catalog_heading(
+        ui,
+        "Script Manager",
+        "Script Manager · Ghidrust MCP tools (non-network) · Run → ghidrust CLI / mcp",
+        muted,
     );
-    ui.separator();
 
     let mut categories: Vec<String> = state.catalog.iter().map(|s| s.category.clone()).collect();
     categories.sort();
@@ -600,12 +597,12 @@ pub fn render_text_editor(
     muted: Color32,
     primary: Color32,
 ) -> TextEditorRequest {
-    ui.heading("Text Editor");
-    ui.small(
-        egui::RichText::new("Text Editor · in-memory tabs on top of the local filesystem")
-            .color(muted),
+    catalog_heading(
+        ui,
+        "Text Editor",
+        "Text Editor · in-memory tabs on top of the local filesystem",
+        muted,
     );
-    ui.separator();
 
     let mut req = TextEditorRequest::None;
     ui.horizontal(|ui| {
@@ -695,12 +692,12 @@ pub fn render_mcp_repl(
     muted: Color32,
     primary: Color32,
 ) {
-    ui.heading("Python (MCP REPL)");
-    ui.small(
-        egui::RichText::new("MCP REPL · ghidrust mcp stdio (tool_name or tool_name {json})")
-            .color(muted),
+    catalog_heading(
+        ui,
+        "Python (MCP REPL)",
+        "MCP REPL · ghidrust mcp stdio (tool_name or tool_name {json})",
+        muted,
     );
-    ui.separator();
 
     egui::ScrollArea::vertical()
         .id_salt("mcp_repl_transcript")

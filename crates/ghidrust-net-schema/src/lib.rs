@@ -165,6 +165,9 @@ pub struct Alert {
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ioc: Option<String>,
+    /// Phase 3 Auto-drill summary. Empty in Phase 1/2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 fn default_alert_action() -> String {

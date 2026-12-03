@@ -41,10 +41,8 @@ pub struct GrokPaneState {
     pub request_term_focus: bool,
     /// Project root we last attempted to auto-wire skill for (avoids per-frame retries).
     pub skill_wired_root: Option<PathBuf>,
-    /// Fail-loud skill wire error (shown above the checklist when auto-install fails).
+    /// Fail-loud skill wire error. Shown as the one status sentence when set.
     pub skill_wire_error: Option<String>,
-    /// Start checklist drawer open (pre-session only; hidden once Grok runs).
-    pub checklist_drawer_open: bool,
 }
 
 impl GrokPaneState {
@@ -61,7 +59,6 @@ impl GrokPaneState {
             request_term_focus: false,
             skill_wired_root: None,
             skill_wire_error: None,
-            checklist_drawer_open: true,
         }
     }
 
@@ -81,8 +78,7 @@ impl GrokPaneState {
         if let Some(sess) = &mut self.session {
             if sess.poll_exited() {
                 self.session = None;
-                self.status =
-                    Some("Grok exited. Click Start / Restart to open a new TUI session.".into());
+                self.status = Some("Grok exited. Start Grok opens a new session.".into());
             }
         }
     }
@@ -105,6 +101,45 @@ pub fn start_pty_session(
     cols: u16,
     rows: u16,
 ) -> Result<GrokTermSession, String> {
+    prepare_grok_project(grok_bin, project_root, ghidrust_bin, skill_source, facts)?;
+    GrokTermSession::start(
+        grok_bin.to_path_buf(),
+        project_root.to_path_buf(),
+        cols,
+        rows,
+        ctx,
+    )
+}
+
+/// Same project wiring as [`start_pty_session`]. `repaint` is invoked from the PTY reader thread.
+#[cfg_attr(not(feature = "gpui-shell"), allow(dead_code))]
+pub fn start_pty_session_with_repaint(
+    grok_bin: &Path,
+    project_root: &Path,
+    ghidrust_bin: &Path,
+    skill_source: Option<&Path>,
+    facts: &ProgramFacts,
+    cols: u16,
+    rows: u16,
+    repaint: impl Fn() + Send + 'static,
+) -> Result<GrokTermSession, String> {
+    prepare_grok_project(grok_bin, project_root, ghidrust_bin, skill_source, facts)?;
+    GrokTermSession::start_with_repaint(
+        grok_bin.to_path_buf(),
+        project_root.to_path_buf(),
+        cols,
+        rows,
+        repaint,
+    )
+}
+
+fn prepare_grok_project(
+    grok_bin: &Path,
+    project_root: &Path,
+    ghidrust_bin: &Path,
+    skill_source: Option<&Path>,
+    facts: &ProgramFacts,
+) -> Result<(), String> {
     write_project_mcp_config(project_root, ghidrust_bin).map_err(|e| e.to_string())?;
     // Best-effort CLI registry sync (files above are the source of truth).
     let _ = register_mcp_with_grok_cli(grok_bin, project_root, ghidrust_bin);
@@ -120,14 +155,7 @@ pub fn start_pty_session(
     // Checklist is fail-loud in the Grok pane UI (red rows); do not abort Start
     // after files were written — agents still need the TUI.
     let _ = start_checklist(project_root);
-
-    GrokTermSession::start(
-        grok_bin.to_path_buf(),
-        project_root.to_path_buf(),
-        cols,
-        rows,
-        ctx,
-    )
+    Ok(())
 }
 
 /// Persist identity + live program facts for the Grok TUI to load from disk.
@@ -159,118 +187,237 @@ fn write_ghidrust_agent_files(project_root: &Path, facts: &ProgramFacts) -> Resu
     Ok(())
 }
 
-/// Render the Grok tab: toolbar + embedded TUI (or empty / error state).
+/// One status sentence for the bar. Not a checklist.
+struct GrokStatusLine {
+    text: String,
+    alert: bool,
+}
+
+impl GrokStatusLine {
+    fn quiet(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            alert: false,
+        }
+    }
+
+    fn alert(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            alert: true,
+        }
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or(text).trim()
+}
+
+/// Status for the pre-session bar.
+///
+/// "Grok ready" (plus a probed version) or "Grok not found". A real blocker
+/// — missing binary, skill write failure, or the last start error — is one
+/// sentence. MCP / AGENTS.md / context rows are written by Start and are not
+/// listed.
+fn grok_status_line(state: &GrokPaneState) -> GrokStatusLine {
+    if let Some(err) = state.last_error.as_deref() {
+        return GrokStatusLine::alert(first_line(err));
+    }
+    if let Some(msg) = state.install_status.as_deref() {
+        return GrokStatusLine::quiet(first_line(msg));
+    }
+    if let Some(status) = state.status.as_deref() {
+        return GrokStatusLine::quiet(first_line(status));
+    }
+    if state.grok_bin.is_none() {
+        return GrokStatusLine::alert("Grok not found");
+    }
+    if let Some(err) = state.skill_wire_error.as_deref() {
+        return GrokStatusLine::alert(first_line(err));
+    }
+    if let Some(raw) = state.version_probe.as_deref() {
+        let raw = raw.trim();
+        if let Some(rest) = raw.strip_prefix("(error)") {
+            let rest = rest.trim().trim_start_matches(':').trim();
+            if rest.is_empty() {
+                return GrokStatusLine::alert("Version probe failed");
+            }
+            return GrokStatusLine::alert(format!("Version probe failed: {}", first_line(rest)));
+        }
+        let version = first_line(raw);
+        if version.is_empty() {
+            return GrokStatusLine::quiet("Grok ready");
+        }
+        return GrokStatusLine::quiet(format!("Grok ready · {version}"));
+    }
+    GrokStatusLine::quiet("Grok ready")
+}
+
+fn filled_button<'a>(
+    ui: &Ui,
+    label: &'a str,
+    primary: Color32,
+    on_primary: Color32,
+    tall: bool,
+) -> egui::Button<'a> {
+    let mut text = RichText::new(label).color(on_primary).strong();
+    if tall {
+        text = text.size(crate::theme::TYPE_BODY_MEDIUM);
+    }
+    let mut button = egui::Button::new(text)
+        .fill(primary)
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(ui.visuals().widgets.inactive.corner_radius);
+    if tall {
+        let h = crate::theme::TOUCH_TARGET;
+        button = button.min_size(egui::vec2(h, h));
+    } else {
+        button = button.small();
+    }
+    button
+}
+
+fn quiet_button(label: &str, muted: Color32, tall: bool) -> egui::Button<'_> {
+    let mut button = egui::Button::new(
+        RichText::new(label)
+            .color(muted)
+            .size(crate::theme::TYPE_LABEL_MEDIUM),
+    )
+    .fill(Color32::TRANSPARENT)
+    .stroke(egui::Stroke::NONE)
+    .frame(false);
+    if tall {
+        let h = crate::theme::TOUCH_TARGET;
+        button = button.min_size(egui::vec2(h, h));
+    } else {
+        button = button.small();
+    }
+    button
+}
+
+fn setup_menu(
+    ui: &mut Ui,
+    state: &GrokPaneState,
+    muted: Color32,
+    on_install: &mut dyn FnMut(),
+    on_rescan: &mut dyn FnMut(),
+    on_probe: &mut dyn FnMut(),
+) {
+    let setup = quiet_button("Setup", muted, true);
+    egui::menu::menu_custom_button(ui, setup, |ui| {
+        if ui.button("Install Grok Build…").clicked() {
+            on_install();
+            ui.close_menu();
+        }
+        if ui.button("Re-scan for grok").clicked() {
+            on_rescan();
+            ui.close_menu();
+        }
+        if ui
+            .add_enabled(state.grok_bin.is_some(), egui::Button::new("Probe version"))
+            .clicked()
+        {
+            on_probe();
+            ui.close_menu();
+        }
+    });
+}
+
+fn begin_session(
+    state: &mut GrokPaneState,
+    on_start: &mut dyn FnMut(u16, u16) -> Result<(), String>,
+) {
+    let (cols, rows) = (100u16, 28u16);
+    match on_start(cols, rows) {
+        Ok(()) => {
+            state.last_error = None;
+            state.status = None;
+        }
+        Err(e) => state.last_error = Some(e),
+    }
+}
+
+/// Render the Grok surface: one bar, then the embedded TUI.
+///
+/// Before a session the bar is a status sentence, a quiet Setup menu
+/// (Install / Re-scan / Probe), and a filled Start Grok button. After Start
+/// the rest of the region is the PTY. Stop is the only primary control then;
+/// Restart stays a small text button.
 pub fn render_grok_pane(
     ui: &mut Ui,
     state: &mut GrokPaneState,
     project_root: Option<&Path>,
     primary: Color32,
+    on_primary: Color32,
+    on_surface: Color32,
     muted: Color32,
+    error: Color32,
     on_start: &mut dyn FnMut(u16, u16) -> Result<(), String>,
     on_install: &mut dyn FnMut(),
     on_rescan: &mut dyn FnMut(),
     on_probe: &mut dyn FnMut(),
 ) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Grok").color(primary).strong());
-        if let Some(sess) = &state.session {
-            ui.small(RichText::new(format!("TUI · {}", sess.project_root.display())).color(muted));
-        } else if let Some(bin) = &state.grok_bin {
-            ui.small(RichText::new(format!("grok: {}", bin.display())).color(muted));
-        } else {
-            ui.small(
-                RichText::new("grok binary not found on PATH")
-                    .color(Color32::from_rgb(0xFB, 0xC0, 0x2D)),
+    if let Some(root) = project_root {
+        if state.session.is_none() {
+            ensure_skill_for_project(state, root, None);
+        }
+    }
+
+    let running = state.session.is_some();
+    let status = grok_status_line(state);
+    ui.horizontal(|ui| {
+        if !running {
+            let color = if status.alert { error } else { on_surface };
+            let reserve = crate::theme::TOUCH_TARGET * 5.0;
+            let status_w = (ui.available_width() - reserve).max(crate::theme::TOUCH_TARGET);
+            ui.allocate_ui_with_layout(
+                egui::vec2(status_w, crate::theme::TOUCH_TARGET),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let resp = ui.add(
+                        egui::Label::new(
+                            RichText::new(&status.text)
+                                .color(color)
+                                .size(crate::theme::TYPE_BODY_MEDIUM),
+                        )
+                        .truncate(),
+                    );
+                    if let Some(err) = &state.last_error {
+                        resp.on_hover_text(err);
+                    } else if let Some(err) = &state.skill_wire_error {
+                        resp.on_hover_text(err);
+                    } else if let Some(bin) = &state.grok_bin {
+                        resp.on_hover_text(bin.display().to_string());
+                    }
+                },
             );
         }
-
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if state.session.is_some() {
-                if ui.button("Stop").clicked() {
+            if running {
+                if ui
+                    .add(filled_button(ui, "Stop", primary, on_primary, false))
+                    .clicked()
+                {
                     state.stop_session();
                 }
-                if ui.button("Restart").clicked() {
+                if ui.add(quiet_button("Restart", muted, false)).clicked() {
                     state.stop_session();
-                    let (cols, rows) = (100u16, 28u16);
-                    match on_start(cols, rows) {
-                        Ok(()) => {
-                            state.status = None;
-                            state.checklist_drawer_open = false;
-                        }
-                        Err(e) => {
-                            state.last_error = Some(e);
-                        }
-                    }
+                    begin_session(state, on_start);
                 }
             } else {
                 if ui
-                    .add_enabled(state.grok_bin.is_some(), egui::Button::new("Start"))
+                    .add(filled_button(ui, "Start Grok", primary, on_primary, true))
                     .clicked()
                 {
-                    let (cols, rows) = (100u16, 28u16);
-                    match on_start(cols, rows) {
-                        Ok(()) => {
-                            state.last_error = None;
-                            state.status = None;
-                            // Drawer vanishes with the session; keep it closed for Stop.
-                            state.checklist_drawer_open = false;
-                        }
-                        Err(e) => state.last_error = Some(e),
-                    }
+                    begin_session(state, on_start);
                 }
-                if state.grok_bin.is_none() && ui.button("Install Grok Build…").clicked() {
-                    on_install();
-                }
-                if ui.button("Re-scan for grok").clicked() {
-                    on_rescan();
-                }
-                if state.grok_bin.is_some() && ui.button("Probe version").clicked() {
-                    on_probe();
-                }
+                setup_menu(ui, state, muted, on_install, on_rescan, on_probe);
             }
         });
     });
 
-    if let Some(v) = &state.version_probe {
-        ui.small(RichText::new(format!("version: {v}")).color(muted));
-    }
-    if let Some(err) = &state.last_error {
-        ui.colored_label(Color32::from_rgb(0xE5, 0x39, 0x35), err);
-    }
-    if let Some(status) = &state.install_status {
-        ui.small(RichText::new(status).color(muted));
-    }
-    if let Some(status) = &state.status {
-        ui.small(RichText::new(status).color(muted).italics());
-    }
-
-    ui.separator();
-
-    // Pre-session only: auto-wire skill + Start checklist drawer. Once Grok is
-    // running the drawer disappears so the TUI owns the pane.
-    if let Some(root) = project_root {
-        // Auto-place embedded skill as soon as a project is visible in the Grok
-        // pane (not only on Start). Idempotent; fail-loud on write errors.
-        ensure_skill_for_project(state, root, None);
-        if state.session.is_none() {
-            if let Some(err) = &state.skill_wire_error {
-                ui.colored_label(Color32::from_rgb(0xE5, 0x39, 0x35), err);
-            }
-            render_start_checklist_drawer(ui, state, root, muted);
-            ui.separator();
-        }
-    }
-
     if state.session.is_none() {
         state.keyboard_captured = false;
-        ui.small(
-            RichText::new(
-                "Start embeds the real Grok Build TUI here (slash commands, /goal, /model, \
-                 sessions). Opening a project auto-installs `.grok/skills/ghidrust/SKILL.md` \
-                 from the embedded skill; Start also wires MCP, AGENTS.md, and context.",
-            )
-            .color(muted),
-        );
         ui.allocate_space(ui.available_size());
         return;
     }
@@ -288,13 +435,16 @@ pub fn render_grok_pane(
     }
 }
 
-/// One fail-loud row in the Start checklist (mcp / skill / agents / context).
+/// On-disk Start wiring row (mcp / skill / agents / context).
+/// Tests assert these. The bar does not paint them.
+#[cfg(test)]
 pub struct StartChecklistRow {
     pub label: String,
     pub ok: bool,
     pub detail: String,
 }
 
+#[cfg(test)]
 fn checklist_label(id: &str) -> &'static str {
     match id {
         "mcp" => "MCP config",
@@ -307,8 +457,9 @@ fn checklist_label(id: &str) -> &'static str {
     }
 }
 
-/// Verify the on-disk artifacts project-open / Start write actually exist —
-/// fail-loud rather than silently trusting that wiring succeeded.
+/// Verify the on-disk artifacts project-open / Start write actually exist.
+/// Tests use this. The bar does not paint the rows.
+#[cfg(test)]
 pub fn pane_start_checklist(project_root: &Path) -> Vec<StartChecklistRow> {
     start_checklist(project_root)
         .into_iter()
@@ -325,7 +476,7 @@ pub fn pane_start_checklist(project_root: &Path) -> Vec<StartChecklistRow> {
 /// Ensure `.grok/skills/ghidrust/SKILL.md` exists for `project_root`.
 ///
 /// Called on project open and again from the Grok pane (once per root) so the
-/// Skill checklist row turns green without requiring Start first.
+/// skill file exists before Start.
 pub fn ensure_skill_for_project(
     state: &mut GrokPaneState,
     project_root: &Path,
@@ -352,53 +503,25 @@ pub fn ensure_skill_for_project(
     }
 }
 
-/// Render the Start checklist as a collapsible drawer of fail-loud rows
-/// (red text + actionable detail on failure). Caller must only invoke this
-/// when no Grok session is running — the drawer disappears after Start.
-pub fn render_start_checklist_drawer(
-    ui: &mut Ui,
-    state: &mut GrokPaneState,
-    project_root: &Path,
-    muted: Color32,
-) {
-    let rows = pane_start_checklist(project_root);
-    let fail_n = rows.iter().filter(|r| !r.ok).count();
-    let title = if fail_n == 0 {
-        "Start checklist".to_string()
-    } else {
-        format!("Start checklist ({fail_n} failing)")
-    };
-    let resp = egui::CollapsingHeader::new(RichText::new(title).color(muted).strong())
-        .id_salt("grok_start_checklist_drawer")
-        .default_open(state.checklist_drawer_open)
-        .show(ui, |ui| {
-            for row in &rows {
-                let color = if row.ok {
-                    Color32::from_rgb(0x66, 0xBB, 0x6A)
-                } else {
-                    Color32::from_rgb(0xE5, 0x39, 0x35)
-                };
-                ui.horizontal(|ui| {
-                    ui.label(if row.ok { "✓" } else { "✗" });
-                    ui.label(RichText::new(&row.label).color(color));
-                    ui.small(RichText::new(&row.detail).color(muted));
-                });
-            }
-        });
-    state.checklist_drawer_open = resp.fully_open();
-}
-
 /// Attempt to spawn the platform's official Grok Build installer.
 pub fn spawn_install_grok() -> String {
+    install_grok_status(true)
+}
+
+/// Installer status. `spawn` is false for tests so `cargo test` does not launch the installer.
+pub fn install_grok_status(spawn: bool) -> String {
     let Some(cmd) = install_command_for_platform() else {
         return "Install: unsupported platform. See https://github.com/xai-org/grok-build".into();
     };
+    if !spawn {
+        return format!("Install ready: {}", cmd.display);
+    }
     match std::process::Command::new(&cmd.program)
         .args(&cmd.args)
         .spawn()
     {
         Ok(_child) => format!(
-            "Started installer: {}\nWhen it finishes, click 'Re-scan for grok'.",
+            "Started installer: {}\nWhen it finishes, open Setup and choose Re-scan for grok.",
             cmd.display
         ),
         Err(e) => format!(
@@ -411,6 +534,7 @@ pub fn spawn_install_grok() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn default_tab_is_grok() {
@@ -422,6 +546,43 @@ mod tests {
         let s = GrokPaneState::new();
         assert!(s.session.is_none());
         assert_eq!(s.tab, BottomTab::Grok);
+    }
+
+    #[test]
+    fn bar_paints_before_session() {
+        let mut state = GrokPaneState::new();
+        state.grok_bin = None;
+        state.version_probe = None;
+        state.status = None;
+        state.last_error = None;
+        state.install_status = None;
+        state.skill_wire_error = None;
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        ));
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_grok_pane(
+                    ui,
+                    &mut state,
+                    None,
+                    Color32::from_rgb(0x4C, 0x63, 0xE0),
+                    Color32::WHITE,
+                    Color32::WHITE,
+                    Color32::GRAY,
+                    Color32::RED,
+                    &mut |_cols, _rows| Ok(()),
+                    &mut || {},
+                    &mut || {},
+                    &mut || {},
+                );
+            });
+        });
+        assert!(state.session.is_none());
+        assert!(!state.keyboard_captured);
     }
 
     #[test]
@@ -441,6 +602,49 @@ mod tests {
             .find(|r| r.label == "Skill")
             .expect("Skill row");
         assert!(skill.ok, "detail={}", skill.detail);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_line_is_one_sentence_not_the_checklist() {
+        let dir = std::env::temp_dir().join(format!("ghidrust-gui-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = GrokPaneState::new();
+        state.grok_bin = Some(PathBuf::from("grok"));
+        state.version_probe = None;
+        state.status = None;
+        state.last_error = None;
+        state.install_status = None;
+        state.skill_wire_error = None;
+        let rows = pane_start_checklist(&dir);
+        assert!(
+            rows.iter().any(|r| !r.ok),
+            "an empty project still fails file checks that Start writes"
+        );
+        let ready = grok_status_line(&state);
+        assert_eq!(ready.text, "Grok ready");
+        assert!(!ready.alert);
+        assert!(!ready.text.contains('\n'));
+
+        state.version_probe = Some("0.1.0\nextra".into());
+        assert_eq!(grok_status_line(&state).text, "Grok ready · 0.1.0");
+
+        state.version_probe = None;
+        state.grok_bin = None;
+        let missing = grok_status_line(&state);
+        assert_eq!(missing.text, "Grok not found");
+        assert!(missing.alert);
+
+        state.last_error = Some("boom\nsecond".into());
+        assert_eq!(grok_status_line(&state).text, "boom");
+
+        state.last_error = None;
+        state.install_status = Some(
+            "Started installer: winget\nWhen it finishes, open Setup and choose Re-scan for grok."
+                .into(),
+        );
+        assert_eq!(grok_status_line(&state).text, "Started installer: winget");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

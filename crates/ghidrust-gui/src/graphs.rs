@@ -265,6 +265,11 @@ pub fn render_function_graph(
     primary: Color32,
     muted: Color32,
 ) -> Option<u64> {
+    let corner = ui.visuals().widgets.noninteractive.corner_radius;
+    let extreme = ui.visuals().extreme_bg_color;
+    let text_c = ui.visuals().text_color();
+    let warn = ui.visuals().warn_fg_color;
+    let err = ui.visuals().error_fg_color;
     let painter = ui.painter();
 
     // Draw edges first so blocks paint over the arrow heads.
@@ -275,9 +280,9 @@ pub fn render_function_graph(
         let start = a.rect.center_bottom();
         let end = b.rect.center_top();
         let color = if e.is_backedge {
-            Color32::from_rgb(0xFB, 0xC0, 0x2D) // amber — backedge / loop
+            warn
         } else if e.kind == "cond" {
-            Color32::from_rgb(0x03, 0xA9, 0xF4) // cyan — conditional
+            primary
         } else {
             muted
         };
@@ -302,24 +307,24 @@ pub fn render_function_graph(
             .map(|va| va >= b.start_va && va < b.end_va)
             .unwrap_or(false);
         let bg = if b.is_return {
-            Color32::from_rgb(0x2E, 0x1A, 0x1A)
+            err.gamma_multiply(0.35)
         } else if b.is_branch {
-            Color32::from_rgb(0x1A, 0x25, 0x2E)
+            primary.gamma_multiply(0.22)
         } else {
-            Color32::from_rgb(0x1E, 0x1E, 0x24)
+            extreme
         };
         let stroke = if is_focused {
             Stroke::new(2.0, primary)
         } else {
             Stroke::new(1.0, muted)
         };
-        painter.rect(b.rect, 4.0, bg, stroke, StrokeKind::Middle);
+        painter.rect(b.rect, corner, bg, stroke, StrokeKind::Middle);
         painter.text(
             b.rect.min + Vec2::new(6.0, 4.0),
             egui::Align2::LEFT_TOP,
             &b.label,
             egui::FontId::monospace(11.0),
-            Color32::from_gray(220),
+            text_c,
         );
         // Click detection via interaction rect on top of the painted block.
         let resp = ui.interact(b.rect, egui::Id::new(("fg_block", b.id)), Sense::click());
@@ -510,6 +515,9 @@ pub fn render_call_graph(
     primary: Color32,
     muted: Color32,
 ) -> Option<u64> {
+    let corner = ui.visuals().widgets.noninteractive.corner_radius;
+    let extreme = ui.visuals().extreme_bg_color;
+    let text_c = ui.visuals().text_color();
     let painter = ui.painter();
     let vmap: BTreeMap<u64, &CallVertex> = verts.iter().map(|v| (v.va, v)).collect();
 
@@ -526,24 +534,24 @@ pub fn render_call_graph(
     let mut clicked: Option<u64> = None;
     for v in verts {
         let bg = if v.va == source {
-            Color32::from_rgb(0x25, 0x1F, 0x10)
+            primary.gamma_multiply(0.28)
         } else if v.level < 0 {
-            Color32::from_rgb(0x1A, 0x25, 0x2E)
+            primary.gamma_multiply(0.14)
         } else {
-            Color32::from_rgb(0x1E, 0x24, 0x1E)
+            extreme
         };
         let stroke = if v.va == source {
             Stroke::new(2.0, primary)
         } else {
             Stroke::new(1.0, muted)
         };
-        painter.rect(v.rect, 4.0, bg, stroke, StrokeKind::Middle);
+        painter.rect(v.rect, corner, bg, stroke, StrokeKind::Middle);
         painter.text(
             v.rect.min + Vec2::new(6.0, 4.0),
             egui::Align2::LEFT_TOP,
             format!("{}\n{:#x}", v.name, v.va),
             egui::FontId::monospace(11.0),
-            Color32::from_gray(220),
+            text_c,
         );
         let resp = ui.interact(v.rect, egui::Id::new(("cg_vert", v.va)), Sense::click());
         if resp.clicked() {

@@ -1,9 +1,16 @@
 //! Full decode options dialog (arch/mode and engine options).
 
-use ghidrust_core::ThemeDensity;
 use super::model::DecodeUiOpts;
 use super::processor::ui_processor_selectors;
 use ghidrust_core::Program;
+use ghidrust_core::ThemeDensity;
+
+/// Dialog chrome from visuals `apply_spec` already compiled.
+/// An explicit frame paints the title bar with window fill instead of stock `weak_bg_fill`.
+fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
+    let style = ctx.style();
+    egui::Frame::window(&style).shadow(style.visuals.popup_shadow)
+}
 
 pub fn ui_options_dialog(
     ctx: &egui::Context,
@@ -17,6 +24,7 @@ pub fn ui_options_dialog(
     let mut apply = false;
     let mut close = false;
     egui::Window::new("Decode Options")
+        .frame(dialog_frame(ctx))
         .collapsible(false)
         .resizable(true)
         .default_width(ThemeDensity::FIB_DESKTOP.win_md[0])

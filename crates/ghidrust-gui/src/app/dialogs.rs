@@ -1,6 +1,7 @@
 //! Shell dialogs — configure/layouts/goto/search/analysis/GPU.
 //!
 //! Extracted per demonolith Wave 7. Nested under `app` for private field access.
+//! Window frames use egui visuals compiled by `apply_spec` (fill, stroke, popup shadow).
 
 use super::{ConfigureSection, GhidrustApp};
 use crate::layout_tokens::{FieldWidth, WinTier};
@@ -8,21 +9,41 @@ use crate::listing::ui_options_dialog;
 use crate::menu_actions::{parse_address, processor_info};
 use crate::panes::BookmarkKind;
 use eframe::egui::{self, Color32};
-use ghidrust_core::{analyzer_supports_gpu, AppearanceTheme, ThemeMode, ThemeDensity};
+use ghidrust_core::{analyzer_supports_gpu, AppearanceTheme, ThemeDensity, ThemeMode};
+
+/// Dialog chrome from visuals `apply_spec` already compiled.
+/// An explicit frame paints the title bar with window fill instead of stock `weak_bg_fill`.
+fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
+    let style = ctx.style();
+    egui::Frame::window(&style).shadow(style.visuals.popup_shadow)
+}
 
 impl GhidrustApp {
     /// Draw configure/layouts/goto/search/analysis/GPU dialogs.
     pub(crate) fn draw_shell_dialogs(&mut self, ctx: &egui::Context) {
         let d = self.theme_spec().density;
+        let t = self.tokens();
+        let primary = Color32::from_rgb(t.primary[0], t.primary[1], t.primary[2]);
+        let muted = Color32::from_rgb(
+            t.on_surface_variant[0],
+            t.on_surface_variant[1],
+            t.on_surface_variant[2],
+        );
+        let frame = dialog_frame(ctx);
 
         if self.show_search_address_tables_dialog {
             let mut open = true;
             egui::Window::new("Address Tables")
+                .frame(frame)
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.label(format!("{} recovered table(s)", self.text_hits.len()));
                     for hit in &self.text_hits {
-                        ui.monospace(format!("{} {}", hit.va.map(|v| format!("{v:#x}")).unwrap_or_default(), hit.text));
+                        ui.monospace(format!(
+                            "{} {}",
+                            hit.va.map(|v| format!("{v:#x}")).unwrap_or_default(),
+                            hit.text
+                        ));
                     }
                     if ui.button("Show results").clicked() {
                         self.show_search_results = true;
@@ -34,6 +55,7 @@ impl GhidrustApp {
         if self.show_prefs_dialog {
             let mut open = true;
             egui::Window::new("Preferences")
+                .frame(frame)
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.label(format!("Appearance: {}", self.appearance.display_name()));
@@ -49,15 +71,52 @@ impl GhidrustApp {
         if self.show_help_dialog {
             let mut open = true;
             egui::Window::new("Ghidrust Help")
+                .frame(frame)
                 .open(&mut open)
                 .resizable(true)
                 .show(ctx, |ui| {
-                    ui.heading(format!("Ghidrust {}", env!("CARGO_PKG_VERSION")));
-                    ui.label("Use File to load/import binaries, Analysis to run analyzers, and Window to open providers.");
-                    ui.separator();
-                    ui.strong("Built-in scripts");
+                    let on_surface = Color32::from_rgb(t.on_surface[0], t.on_surface[1], t.on_surface[2]);
+                    let rows = crate::theme::RowColors {
+                        text: on_surface,
+                        support: muted,
+                        primary_container: Color32::from_rgb(
+                            t.primary_container[0],
+                            t.primary_container[1],
+                            t.primary_container[2],
+                        ),
+                        on_primary_container: Color32::from_rgb(
+                            t.on_primary_container[0],
+                            t.on_primary_container[1],
+                            t.on_primary_container[2],
+                        ),
+                    };
+                    ui.label(crate::theme::title_medium(
+                        format!("Ghidrust {}", env!("CARGO_PKG_VERSION")),
+                        on_surface,
+                    ));
+                    ui.label(crate::theme::body_medium(
+                        "Use Search for commands. Appearance, plugins, layouts, and preferences are in Settings.",
+                        muted,
+                    ));
+                    crate::theme::hairline(ui, Color32::from_rgb(
+                        t.outline_variant[0],
+                        t.outline_variant[1],
+                        t.outline_variant[2],
+                    ));
+                    ui.label(crate::theme::label_medium("Built-in scripts", muted));
                     for script in crate::scripts::builtin_catalog() {
                         ui.monospace(script.name);
+                    }
+                    crate::theme::hairline(ui, Color32::from_rgb(
+                        t.outline_variant[0],
+                        t.outline_variant[1],
+                        t.outline_variant[2],
+                    ));
+                    if crate::theme::list_row(ui, "Show log", None, false, false, &rows).clicked() {
+                        super::ws_shell::invoke(self, "help.log", ctx);
+                    }
+                    if crate::theme::list_row(ui, "Roadmap", None, false, false, &rows).clicked() {
+                        super::ws_shell::invoke(self, "help.roadmap", ctx);
                     }
                 });
             self.show_help_dialog = open;
@@ -66,9 +125,12 @@ impl GhidrustApp {
         if self.show_tools_dialog {
             let mut open = true;
             egui::Window::new(&self.tools_dialog_title)
+                .frame(frame)
                 .open(&mut open)
                 .resizable(true)
-                .show(ctx, |ui| { ui.monospace(&self.tools_dialog_body); });
+                .show(ctx, |ui| {
+                    ui.monospace(&self.tools_dialog_body);
+                });
             self.show_tools_dialog = open;
         }
 
@@ -80,6 +142,7 @@ impl GhidrustApp {
             let mut next_mode = self.theme;
             let mut next_section = self.configure_section;
             egui::Window::new("Configure")
+                .frame(frame)
                 .id(egui::Id::new("dialog_configure"))
                 .resizable(true)
                 .default_size(WinTier::Lg.size(&d))
@@ -87,7 +150,7 @@ impl GhidrustApp {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.set_min_width(d.panel_symbol_min);
-                            ui.strong("Configure");
+                            ui.label(crate::theme::title_medium("Configure", Color32::from_rgb(t.on_surface[0], t.on_surface[1], t.on_surface[2])));
                             ui.add_space(d.space_sm);
                             if ui
                                 .selectable_label(
@@ -112,7 +175,10 @@ impl GhidrustApp {
                         ui.vertical(|ui| {
                             match next_section {
                                 ConfigureSection::Appearance => {
-                                    ui.heading("Appearance");
+                                    ui.label(crate::theme::title_medium(
+                                        "Appearance",
+                                        Color32::from_rgb(t.on_surface[0], t.on_surface[1], t.on_surface[2]),
+                                    ));
                                     ui.label(
                                         "Select a theme family. Classic Ghidrust is the historical default.",
                                     );
@@ -129,7 +195,10 @@ impl GhidrustApp {
                                         }
                                         if selected {
                                             ui.indent(theme.id(), |ui| {
-                                                ui.small(theme.description());
+                                                ui.label(crate::theme::label_medium(
+                                                    theme.description(),
+                                                    muted,
+                                                ));
                                             });
                                         }
                                     }
@@ -171,13 +240,17 @@ impl GhidrustApp {
                                         }
                                     });
                                     if next_appearance == AppearanceTheme::FutureConsole {
-                                        ui.small(
+                                        ui.label(crate::theme::label_medium(
                                             "Future Console tokens transcribed 1:1 from Amber Console (BSD-3-Clause).",
-                                        );
+                                            muted,
+                                        ));
                                     }
                                 }
                                 ConfigureSection::Plugins => {
-                                    ui.heading("Plugins");
+                                    ui.label(crate::theme::title_medium(
+                                        "Plugins",
+                                        Color32::from_rgb(t.on_surface[0], t.on_surface[1], t.on_surface[2]),
+                                    ));
                                     ui.label(
                                         "Ghidrust plugins are compile-time; this lists every provider shipped.",
                                     );
@@ -236,6 +309,7 @@ impl GhidrustApp {
             let mut load_name: Option<String> = None;
             let mut delete_name: Option<String> = None;
             egui::Window::new("Tool Layouts")
+                .frame(frame)
                 .id(egui::Id::new("dialog_layouts"))
                 .resizable(true)
                 .default_size(WinTier::Md.size(&d))
@@ -245,7 +319,7 @@ impl GhidrustApp {
                         egui::RichText::new(
                             "Files land under %APPDATA%/ghidrust/layouts/<name>.tool.json .",
                         )
-                        .weak(),
+                        .color(muted),
                     );
                     ui.separator();
                     ui.horizontal(|ui| {
@@ -268,7 +342,7 @@ impl GhidrustApp {
                     ui.separator();
                     ui.label(egui::RichText::new("Saved layouts").strong());
                     if self.layouts_cached.is_empty() {
-                        ui.weak("No layouts saved yet.");
+                        ui.label(egui::RichText::new("No layouts saved yet.").color(muted));
                     } else {
                         egui::ScrollArea::vertical()
                             .id_salt("layouts_scroll")
@@ -294,7 +368,7 @@ impl GhidrustApp {
                                 "Current layout: {}",
                                 self.current_layout_name
                             ))
-                            .weak(),
+                            .color(muted),
                         );
                     }
                     if ui.button("Close").clicked() {
@@ -343,6 +417,7 @@ impl GhidrustApp {
             let mut close = false;
             let mut confirmed = false;
             egui::Window::new("Add Bookmark")
+                .frame(frame)
                 .id(egui::Id::new("dialog_add_bookmark"))
                 .collapsible(false)
                 .resizable(false)
@@ -386,6 +461,7 @@ impl GhidrustApp {
         // Navigation → Go To Address
         if self.show_goto_dialog {
             egui::Window::new("Go To Address")
+                .frame(frame)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -412,6 +488,7 @@ impl GhidrustApp {
         // Search → Memory
         if self.show_search_memory_dialog {
             egui::Window::new("Search Memory")
+                .frame(frame)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(WinTier::Sm.width(&d))
@@ -440,6 +517,7 @@ impl GhidrustApp {
         // Search → Program Text
         if self.show_search_text_dialog {
             egui::Window::new("Search Program Text")
+                .frame(frame)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(WinTier::Sm.width(&d))
@@ -468,6 +546,7 @@ impl GhidrustApp {
         // Search → For Scalars
         if self.show_search_scalars_dialog {
             egui::Window::new("Search For Scalars")
+                .frame(frame)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -501,6 +580,7 @@ impl GhidrustApp {
         // Search → Instruction Patterns
         if self.show_search_insn_dialog {
             egui::Window::new("Search Instruction Patterns")
+                .frame(frame)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(WinTier::Sm.width(&d))
@@ -536,6 +616,7 @@ impl GhidrustApp {
         if self.show_equate_dialog {
             let mut close = false;
             egui::Window::new("Set Equate")
+                .frame(frame)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -601,6 +682,7 @@ impl GhidrustApp {
         // Search results window
         if self.show_search_results {
             egui::Window::new("Search Results")
+                .frame(frame)
                 .collapsible(true)
                 .resizable(true)
                 .default_width(WinTier::Md.width(&d))
@@ -634,7 +716,7 @@ impl GhidrustApp {
                             }
                         }
                         if self.memory_hits.is_empty() && self.text_hits.is_empty() {
-                            ui.weak("No hits.");
+                            ui.label(egui::RichText::new("No hits.").color(muted));
                         }
                     });
                 });
@@ -653,6 +735,7 @@ impl GhidrustApp {
         // Tools → Processor options
         if self.show_processor_dialog {
             egui::Window::new("Processor Options")
+                .frame(frame)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(WinTier::Sm.width(&d))
@@ -687,7 +770,12 @@ impl GhidrustApp {
                                 }
                             });
                     } else {
-                        ui.weak("Load a program to view processor / language options.");
+                        ui.label(
+                            egui::RichText::new(
+                                "Load a program to view processor / language options.",
+                            )
+                            .color(muted),
+                        );
                     }
                     if ui.button("Close").clicked() {
                         self.show_processor_dialog = false;
@@ -697,16 +785,11 @@ impl GhidrustApp {
 
         // Analysis → GPU Decompile…
         if self.show_gpu_decompile_dialog {
-            let t = self.tokens();
-            let muted = Color32::from_rgb(
-                t.on_surface_variant[0],
-                t.on_surface_variant[1],
-                t.on_surface_variant[2],
-            );
             let mut close = false;
             let mut run_clicked = false;
             let has_program = self.program.is_some();
             egui::Window::new("GPU Decompile")
+                .frame(frame)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(WinTier::Md.width(&d))
@@ -718,7 +801,7 @@ impl GhidrustApp {
                         muted,
                     );
                     if !has_program {
-                        ui.weak("No program loaded.");
+                        ui.label(egui::RichText::new("No program loaded.").color(muted));
                     } else if ui.button("Resolve + Decompile").clicked() {
                         run_clicked = true;
                     }
@@ -741,9 +824,8 @@ impl GhidrustApp {
         }
 
         if self.show_analysis_dialog && self.analysis_job.is_none() {
-            let t = self.tokens();
-            let primary = Color32::from_rgb(t.primary[0], t.primary[1], t.primary[2]);
             egui::Window::new("Analysis options")
+                .frame(frame)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(WinTier::Md.width(&d))
@@ -789,10 +871,10 @@ impl GhidrustApp {
                                     ui.checkbox(&mut self.analyzer_enabled[i], &info.name);
                                     match info.status {
                                         ghidrust_core::AnalyzerStatus::Implemented => {
-                                            ui.weak("ready");
+                                            ui.label(egui::RichText::new("ready").color(muted));
                                         }
                                         ghidrust_core::AnalyzerStatus::NotImplemented => {
-                                            ui.weak("stub");
+                                            ui.label(egui::RichText::new("stub").color(muted));
                                         }
                                     }
                                     // Per-row GPU indicator (master checkbox gates actual use).
@@ -813,7 +895,7 @@ impl GhidrustApp {
                                         ui.label(
  egui::RichText::new("GPU")
                                             .small()
-                                            .color(Color32::from_rgb(120, 120, 128)),
+                                            .color(muted),
                                     )
                                     .on_hover_text(
  "GPU strategy available — enable the master GPU checkbox \
@@ -823,7 +905,7 @@ impl GhidrustApp {
                                         ui.label(
  egui::RichText::new("CPU only")
                                             .small()
-                                            .color(Color32::from_rgb(120, 120, 128)),
+                                            .color(muted),
                                     )
                                     .on_hover_text(
  "No GPU strategy for this analyzer — always runs on CPU.",
@@ -868,6 +950,5 @@ impl GhidrustApp {
                     });
                 });
         }
-
     }
 }

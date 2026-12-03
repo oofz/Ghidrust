@@ -53,6 +53,8 @@ fn cli_from_archive_then_detect_gate_php() {
     assert_eq!(v["loaded"].as_u64().unwrap(), 5, "{v}");
     assert_eq!(v["skipped"].as_u64().unwrap(), 1, "{v}");
     let http = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/et-http-gate.bin");
+    let qdir = std::env::temp_dir().join(format!("et-open-vault-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&qdir);
     let det = Command::new(bin())
         .args([
             "net",
@@ -62,6 +64,7 @@ fn cli_from_archive_then_detect_gate_php() {
             "-json",
         ])
         .env("GHIDRUST_RULES_DIR", dest.display().to_string())
+        .env("GHIDRUST_QUARANTINE_DIR", qdir.display().to_string())
         .output()
         .expect("detect");
     assert!(
@@ -74,6 +77,11 @@ fn cli_from_archive_then_detect_gate_php() {
     assert!(
         alerts.iter().any(|a| a["sid"].as_u64() == Some(2000002)),
         "{dv}"
+    );
+    assert!(
+        !ghidrust_net_enforce::any_grnq_payload(&qdir),
+        "IPS off must not write GRNQ01 under GHIDRUST_QUARANTINE_DIR ({})",
+        qdir.display()
     );
 }
 
