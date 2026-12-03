@@ -166,8 +166,13 @@ impl Shell {
     }
 
     pub(super) fn tool_view(&mut self, ink: Ink, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.program.is_some() {
-            self.ensure_pane_cache();
+        if self.program.is_some()
+            && matches!(
+                self.tool.as_str(),
+                "entropy" | "relocations" | "strings" | "data"
+            )
+        {
+            self.request_pane_cache();
         }
         let close_btn = div()
             .id("tool-back")
@@ -225,6 +230,39 @@ impl Shell {
             .into_any_element();
 
         let mut rows = Vec::new();
+        if let Some(search) = self.search_job.as_ref() {
+            let lbl = search.label;
+            let secs = search.started_at.elapsed().as_secs_f32();
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .bg(rgb(ink.selected))
+                    .border_b_1()
+                    .border_color(rgb(ink.primary))
+                    .child(
+                        div()
+                            .text_size(px(crate::gpui_layout::DESKTOP_LABEL))
+                            .text_color(rgb(ink.on_selected))
+                            .child(format!("Scanning… {lbl} ({secs:.1}s)")),
+                    )
+                    .child(frame::compact_action(
+                        "tool-cancel-search",
+                        "Cancel",
+                        ink,
+                        false,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            this.act("search.cancel");
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
         let tool = self.tool.clone();
         match tool.as_str() {
             "providers" => self.append_providers_pane(&mut rows, ink, cx),
@@ -669,22 +707,19 @@ impl Shell {
 
     fn cached_overview_lines(&mut self) -> Vec<String> {
         let Some(key) = self.program.as_ref().map(|prog| {
-            let bytes = prog.blocks.iter().map(|block| block.bytes.len()).sum();
-            (prog.name.clone(), prog.image_base, bytes)
+            crate::gpui_jobs::pane_cache_key(prog)
         }) else {
             return Vec::new();
         };
         if self.overview_key.as_ref() == Some(&key) {
             return self.overview_lines.clone();
         }
-        let lines = self
-            .program
+        // Trigger background scan instead of running `scan_ascii_strings` during `render()`.
+        self.ensure_reverse_cache();
+        self.program
             .as_ref()
-            .map(crate::gpui_click::overview_lines)
-            .unwrap_or_default();
-        self.overview_key = Some(key);
-        self.overview_lines = lines.clone();
-        lines
+            .map(|prog| crate::gpui_click::overview_lines_with_strings(prog, 0))
+            .unwrap_or_default()
     }
 
     pub(super) fn append_overview(
@@ -1391,22 +1426,17 @@ impl Shell {
         ));
     }
 
-    fn ensure_pane_cache(&mut self) {
-        let Some(key) = self.program.as_ref().map(|prog| {
-            let bytes = prog.blocks.iter().map(|block| block.bytes.len()).sum();
-            (prog.name.clone(), prog.image_base, bytes)
-        }) else {
-            return;
+    fn pane_cache_scanning(&self) -> bool {
+        let Some(prog) = self.program.as_ref() else {
+            return false;
         };
-        if self.pane_cache_key.as_ref() == Some(&key) {
-            return;
-        }
-        let prog = self.program.as_ref().unwrap();
-        self.cached_entropy = crate::gpui_panes::entropy_lines(prog);
-        self.cached_relocs = crate::gpui_panes::relocation_lines(prog);
-        self.cached_strings = crate::gpui_panes::defined_string_lines(prog);
-        self.cached_data = crate::gpui_panes::defined_data_lines(prog);
-        self.pane_cache_key = Some(key);
+        let key = crate::gpui_jobs::pane_cache_key(prog);
+        self.pane_cache_key.as_ref() != Some(&key)
+            && self
+                .cache_job
+                .as_ref()
+                .map(|j| j.want_pane)
+                .unwrap_or(false)
     }
 
     pub(super) fn open_text_file(&mut self) {
@@ -1432,7 +1462,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         rows.push(section_head("Program Trees", ink));
-        let Some(lines) = self.program.as_ref().map(crate::gpui_panes::program_tree_lines) else {
+        let Some(lines) = self.program.as_deref().map(crate::gpui_panes::program_tree_lines) else {
             push_act(rows, "pane.pane_program_tree_win", "Show program tree", ink, cx);
             return;
         };
@@ -1446,7 +1476,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         rows.push(section_head("Symbol Tree", ink));
-        let Some(lines) = self.program.as_ref().map(crate::gpui_panes::symbol_tree_lines) else {
+        let Some(lines) = self.program.as_deref().map(crate::gpui_panes::symbol_tree_lines) else {
             push_act(rows, "pane.pane_symbol_tree_win", "Show symbol tree", ink, cx);
             return;
         };
@@ -1464,6 +1494,18 @@ impl Shell {
             push_act(rows, "pane.pane_entropy", "Show entropy", ink, cx);
             return;
         }
+        if self.pane_cache_scanning() {
+            let secs = self
+                .cache_job
+                .as_ref()
+                .map(|j| j.started_at.elapsed().as_secs_f32())
+                .unwrap_or(0.0);
+            rows.push(support(
+                format!("Scanning entropy windows in background… ({secs:.1}s)"),
+                ink,
+            ));
+            return;
+        }
         let lines = self.cached_entropy.clone();
         push_pane_lines(rows, &lines, "entropy-go", ink, self.listing_va, cx);
     }
@@ -1477,6 +1519,18 @@ impl Shell {
         rows.push(section_head("Relocation Table", ink));
         if self.program.is_none() {
             push_act(rows, "pane.pane_relocations", "Show relocations", ink, cx);
+            return;
+        }
+        if self.pane_cache_scanning() {
+            let secs = self
+                .cache_job
+                .as_ref()
+                .map(|j| j.started_at.elapsed().as_secs_f32())
+                .unwrap_or(0.0);
+            rows.push(support(
+                format!("Parsing relocations in background… ({secs:.1}s)"),
+                ink,
+            ));
             return;
         }
         let lines = self.cached_relocs.clone();
@@ -1529,6 +1583,16 @@ impl Shell {
             rows.push(section_head("Defined Strings", ink));
             if self.program.is_none() {
                 push_act(rows, "pane.pane_defined_strings", "Show defined strings", ink, cx);
+            } else if self.pane_cache_scanning() {
+                let secs = self
+                    .cache_job
+                    .as_ref()
+                    .map(|j| j.started_at.elapsed().as_secs_f32())
+                    .unwrap_or(0.0);
+                rows.push(support(
+                    format!("Scanning strings in background… ({secs:.1}s)"),
+                    ink,
+                ));
             } else {
                 let strings = self.cached_strings.clone();
                 push_pane_lines(rows, &strings, "dstr-go", ink, self.listing_va, cx);
@@ -1538,6 +1602,16 @@ impl Shell {
             rows.push(section_head("Defined Data", ink));
             if self.program.is_none() {
                 push_act(rows, "pane.pane_defined_data", "Show defined data", ink, cx);
+            } else if self.pane_cache_scanning() {
+                let secs = self
+                    .cache_job
+                    .as_ref()
+                    .map(|j| j.started_at.elapsed().as_secs_f32())
+                    .unwrap_or(0.0);
+                rows.push(support(
+                    format!("Scanning defined data in background… ({secs:.1}s)"),
+                    ink,
+                ));
             } else {
                 let data = self.cached_data.clone();
                 push_pane_lines(rows, &data, "ddata-go", ink, self.listing_va, cx);
@@ -1607,7 +1681,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         rows.push(section_head("Equates Table", ink));
-        let Some(table) = self.program.as_ref().map(crate::gpui_panes::equate_rows) else {
+        let Some(table) = self.program.as_deref().map(crate::gpui_panes::equate_rows) else {
             push_act(rows, "pane.pane_equates", "Show equates", ink, cx);
             return;
         };
@@ -1635,7 +1709,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         rows.push(section_head("External Programs", ink));
-        let Some(lines) = self.program.as_ref().map(crate::gpui_panes::external_lines) else {
+        let Some(lines) = self.program.as_deref().map(crate::gpui_panes::external_lines) else {
             push_act(rows, "pane.pane_external_programs", "Show external programs", ink, cx);
             return;
         };

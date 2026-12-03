@@ -518,6 +518,62 @@ impl Shell {
             .unwrap_or_default();
 
         let mut rows: Vec<AnyElement> = Vec::new();
+        if let Some(load) = self.load_job.as_ref() {
+            let secs = load.started_at.elapsed().as_secs_f32();
+            let lbl = load.label.clone();
+            let mode_txt = if load.auto_analyze {
+                "Loading binary and preparing Auto Analysis in background…"
+            } else {
+                "Parsing headers, sections, and entry point in background…"
+            };
+            rows.push(
+                div()
+                    .id("rev-loading-card")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .p(px(12.))
+                    .rounded(px(DESKTOP_RADIUS))
+                    .bg(rgb(ink.selected))
+                    .border_1()
+                    .border_color(rgb(ink.primary))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .text_size(px(DESKTOP_BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(ink.on_selected))
+                                    .child(format!("Loading {lbl}… ({secs:.1}s)")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(DESKTOP_LABEL))
+                                    .text_color(rgb(ink.on_selected))
+                                    .child(mode_txt),
+                            ),
+                    )
+                    .child(compact_action(
+                        "rev-cancel-load",
+                        "Cancel",
+                        ink,
+                        false,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            if let Some(job) = this.load_job.take() {
+                                job.request_cancel();
+                                this.note("Load cancelled");
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
         rows.push(
             div()
                 .flex()
@@ -797,7 +853,11 @@ impl Shell {
         let stats = self
             .cached_reverse_stats
             .clone()
-            .unwrap_or_else(|| crate::gpui_panes::program_reverse_stats(prog));
+            .unwrap_or_else(|| crate::gpui_panes::quick_reverse_stats(prog, 0));
+        let loading = self
+            .load_job
+            .as_ref()
+            .map(|j| (j.label.clone(), j.started_at.elapsed().as_secs_f32()));
         let analyzing = self.analysis_fraction();
         let is_analyzed = self.analyzed;
         let can_back = self.nav.can_back();
@@ -858,10 +918,44 @@ impl Shell {
             )
             .child(div().w(px(1.)).h(px(20.)).flex_none().bg(rgb(ink.outline)));
 
-        if let Some((stage_label, frac)) = analyzing {
-            let fill_w = (frac.clamp(0.0, 1.0) * 140.0).max(4.0);
+        if let Some((load_label, load_secs)) = loading {
             status_row = status_row
-                .child(status_badge("Analyzing…", ink.selected, ink.on_selected, false))
+                .child(status_badge("Loading…", ink.selected, ink.on_selected, false))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(DESKTOP_LABEL))
+                        .text_color(rgb(ink.on_surface))
+                        .child(format!(
+                            "Loading {load_label} in background… · {load_secs:.1}s"
+                        )),
+                )
+                .child(compact_action(
+                    "rev-hdr-cancel-load",
+                    "Cancel",
+                    ink,
+                    false,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        if let Some(job) = this.load_job.take() {
+                            job.request_cancel();
+                            this.note("Load cancelled");
+                        }
+                        cx.notify();
+                    }),
+                ));
+        } else if let Some((stage_label, frac, cancelling)) = analyzing {
+            let fill_w = (frac.clamp(0.0, 1.0) * 140.0).max(10.0);
+            let badge_bg = if cancelling { ink.warn_bg } else { ink.selected };
+            let badge_fg = if cancelling { ink.warn } else { ink.on_selected };
+            let badge_txt = if cancelling {
+                "Cancelling…"
+            } else {
+                "Analyzing…"
+            };
+            status_row = status_row
+                .child(status_badge(badge_txt, badge_bg, badge_fg, false))
                 .child(
                     div()
                         .flex_1()
@@ -880,25 +974,35 @@ impl Shell {
                         .child(
                             div()
                                 .w(px(140.))
-                                .h(px(6.))
+                                .h(px(7.))
                                 .rounded_full()
                                 .bg(rgb(ink.outline))
                                 .overflow_hidden()
                                 .child(
                                     div()
                                         .w(px(fill_w))
-                                        .h(px(6.))
+                                        .h(px(7.))
                                         .rounded_full()
-                                        .bg(rgb(ink.primary)),
+                                        .bg(rgb(if cancelling { ink.warn } else { ink.primary })),
                                 ),
                         )
                         .child(
                             div()
                                 .text_size(px(DESKTOP_LABEL))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(ink.primary))
+                                .text_color(rgb(if cancelling { ink.warn } else { ink.primary }))
                                 .child(format!("{:.0}%", frac * 100.0)),
-                        ),
+                        )
+                        .child(compact_action(
+                            "rev-cancel-analysis",
+                            if cancelling { "Cancelling…" } else { "Cancel" },
+                            ink,
+                            cancelling,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("reverse.cancel_analysis");
+                                cx.notify();
+                            }),
+                        )),
                 );
         } else if is_analyzed {
             status_row = status_row
@@ -1495,7 +1599,65 @@ impl Shell {
             rows.push(row.into_any_element());
         }
 
-        if !self.analyzed {
+        if let Some(job) = self.analysis_job.as_ref() {
+            let snap = &job.snapshot;
+            let step = (snap.current_stage_index + 1).min(snap.total_stages.max(1));
+            let total = snap.total_stages.max(1);
+            let cur = snap.current_analyzer.clone();
+            let secs = snap.elapsed_secs();
+            let cancelling = snap.cancelling;
+            rows.push(
+                div()
+                    .id("nav-fn-analyzing-hint")
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .m(px(10.))
+                    .p(px(10.))
+                    .rounded(px(DESKTOP_RADIUS))
+                    .bg(rgb(if cancelling { ink.warn_bg } else { ink.selected }))
+                    .border_1()
+                    .border_color(rgb(if cancelling { ink.warn } else { ink.primary }))
+                    .child(
+                        div()
+                            .text_size(px(DESKTOP_LABEL))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if cancelling {
+                                ink.warn
+                            } else {
+                                ink.on_selected
+                            }))
+                            .child(if cancelling {
+                                format!("Cancelling analysis… ({secs:.1}s)")
+                            } else {
+                                format!("Analyzing in background ({step}/{total} · {secs:.1}s)")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(if cancelling {
+                                ink.on_surface
+                            } else {
+                                ink.on_selected
+                            }))
+                            .child(format!(
+                                "{cur} — Listing & tabs remain interactive."
+                            )),
+                    )
+                    .child(compact_action(
+                        "nav-hint-cancel",
+                        if cancelling { "Cancelling…" } else { "Cancel analysis" },
+                        ink,
+                        cancelling,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            this.act("reverse.cancel_analysis");
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        } else if !self.analyzed {
             rows.push(
                 div()
                     .id("nav-fn-unanalyzed-hint")
@@ -1555,8 +1717,15 @@ impl Shell {
             .collect();
         rows.push(section_head(&format!("Strings ({})", filtered.len()), ink));
         if filtered.is_empty() {
+            let scanning_strings = self
+                .cache_job
+                .as_ref()
+                .map(|j| j.want_reverse)
+                .unwrap_or(false);
             rows.push(support(
-                if q.is_empty() {
+                if scanning_strings && q.is_empty() {
+                    "Scanning strings in background…"
+                } else if q.is_empty() {
                     "No printable strings found."
                 } else {
                     "No strings match filter."
@@ -1870,8 +2039,8 @@ impl Shell {
     }
 
     fn listing_split(&mut self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
-        if self.program.is_some() && self.decomp.is_none() {
-            self.auto_decompile_shell();
+        if self.program.is_some() && self.decomp.is_none() && self.decomp_job.is_none() {
+            self.request_decompile_current(false);
         }
         let snapshot = self.program.as_ref().map(|prog| {
             let va = self.listing_va.or(prog.entry).unwrap_or(prog.image_base);
@@ -2015,36 +2184,58 @@ impl Shell {
 
         // Decompiler pane with explicit status badge, engine selector, metrics & syntax tinting
         let rec = self.decomp_record.clone();
+        let decomp_busy = self.decomp_job.as_ref().map(|j| {
+            (
+                j.fn_name.clone(),
+                j.entry_va,
+                j.engine,
+                j.started_at.elapsed().as_secs_f32(),
+            )
+        });
         let decomp_src = rec
             .as_ref()
             .map(|r| r.pseudo_c.clone())
             .or_else(|| self.decomp.clone());
-        let active_engine = rec
+        let active_engine = decomp_busy
             .as_ref()
-            .map(|r| r.engine)
+            .map(|(_, _, eng, _)| *eng)
+            .or_else(|| rec.as_ref().map(|r| r.engine))
             .unwrap_or(self.decomp_engine);
 
-        let fn_title = match (&rec, &active_fn_header) {
-            (Some(r), _) => format!("{} ({:#x})", r.fn_name, r.entry_va),
-            (None, Some((name, entry))) => format!("{name} ({entry:#x})"),
-            (None, None) => String::new(),
+        let fn_title = match (&decomp_busy, &rec, &active_fn_header) {
+            (Some((name, entry, _, _)), _, _) => format!("{name} ({entry:#x})"),
+            (None, Some(r), _) => format!("{} ({:#x})", r.fn_name, r.entry_va),
+            (None, None, Some((name, entry))) => format!("{name} ({entry:#x})"),
+            (None, None, None) => String::new(),
         };
-        let badge_el = match rec.as_ref().map(|r| r.engine) {
-            Some(DecompEngine::Stage1) => {
-                status_badge("Decompiled · Full C", ink.ok_bg, ink.ok, true)
+        let badge_el = if let Some((_, _, eng, _)) = &decomp_busy {
+            let lbl = match eng {
+                DecompEngine::Stage1 => "Decompiling · Full C…",
+                DecompEngine::Stage0 => "Decompiling · Quick…",
+                DecompEngine::Gpu => "Decompiling · GPU…",
+            };
+            status_badge(lbl, ink.selected, ink.on_selected, false)
+        } else {
+            match rec.as_ref().map(|r| r.engine) {
+                Some(DecompEngine::Stage1) => {
+                    status_badge("Decompiled · Full C", ink.ok_bg, ink.ok, true)
+                }
+                Some(DecompEngine::Gpu) => {
+                    status_badge("Decompiled · GPU", ink.ok_bg, ink.ok, true)
+                }
+                Some(DecompEngine::Stage0) => {
+                    status_badge("Preview (Stage 0)", ink.selected, ink.on_selected, false)
+                }
+                None => status_badge("Not decompiled", ink.high, ink.variant, false),
             }
-            Some(DecompEngine::Gpu) => {
-                status_badge("Decompiled · GPU", ink.ok_bg, ink.ok, true)
-            }
-            Some(DecompEngine::Stage0) => {
-                status_badge("Preview (Stage 0)", ink.selected, ink.on_selected, false)
-            }
-            None => status_badge("Not decompiled", ink.high, ink.variant, false),
         };
-        let metrics_text = rec
-            .as_ref()
-            .map(|r| r.metrics_summary())
-            .unwrap_or_else(|| "Run Decompile to generate structured C.".into());
+        let metrics_text = if let Some((name, entry, _, secs)) = &decomp_busy {
+            format!("Decompiling {name} ({entry:#x}) in background… · {secs:.1}s")
+        } else {
+            rec.as_ref()
+                .map(|r| r.metrics_summary())
+                .unwrap_or_else(|| "Run Decompile to generate structured C.".into())
+        };
 
         let primary_cta = match rec.as_ref().map(|r| r.engine) {
             None => filled_compact(

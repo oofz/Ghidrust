@@ -1140,7 +1140,100 @@ fn paint_reverse_scene(
 
     let opts_w = pen.width("Options…", DESKTOP_MENU as i32, 500, 0) + 22;
     let opts_x = W - 12 - opts_w;
-    if st.analyzed {
+    if st.analysis_active {
+        let total = st.analysis_names.len().max(1);
+        let step = (st.analysis_index + 1).min(total);
+        let frac = (st.analysis_finished as f32 / total as f32).clamp(0.0, 1.0);
+        let cur = st
+            .analysis_names
+            .get(st.analysis_index)
+            .map(String::as_str)
+            .unwrap_or("Function Start Search");
+        let badge_txt = if st.analysis_cancelling {
+            "Cancelling…"
+        } else {
+            "Analyzing…"
+        };
+        let badge_bg = if st.analysis_cancelling {
+            warn_bg
+        } else {
+            t.primary_container
+        };
+        let badge_fg = if st.analysis_cancelling {
+            sem.warn
+        } else {
+            t.on_primary_container
+        };
+        let bw = paint_status_pill(cv, pen, hx, bar_h + 10, 24, badge_txt, badge_bg, badge_fg, false);
+        hx += bw + 10;
+
+        let cancel_lbl = if st.analysis_cancelling {
+            "Cancelling…"
+        } else {
+            "Cancel"
+        };
+        let cancel_w = pen.width(cancel_lbl, DESKTOP_MENU as i32, 500, 0) + 22;
+        let cancel_x = W - 12 - cancel_w;
+        let pct_txt = format!("{:.0}%", frac * 100.0);
+        let pct_w = pen.width(&pct_txt, DESKTOP_LABEL as i32, 600, 0);
+        let pct_x = cancel_x - 10 - pct_w;
+        let bar_w = 140;
+        let bar_x = pct_x - 8 - bar_w;
+
+        let mut stage_s = format!("{step}/{total} · {cur} · {:.1}s", st.analysis_elapsed_secs);
+        if st.analysis_live_functions > 0
+            || st.analysis_live_strings > 0
+            || st.analysis_live_xrefs > 0
+        {
+            stage_s.push_str(&format!(
+                " · {} fn · {} str · {} xref",
+                st.analysis_live_functions, st.analysis_live_strings, st.analysis_live_xrefs
+            ));
+        }
+        let max_px = (bar_x - hx - 10).max(60);
+        let mut shown = stage_s;
+        if pen.width(&shown, DESKTOP_LABEL as i32, 400, 0) > max_px {
+            while shown.len() > 8
+                && pen.width(&format!("{shown}…"), DESKTOP_LABEL as i32, 400, 0) > max_px
+            {
+                shown.pop();
+            }
+            shown.push('…');
+        }
+        pen.text(hx, bar_h + 15, &shown, DESKTOP_LABEL as i32, 400, t.on_surface, 0);
+
+        let fill_w = (frac * bar_w as f32).max(10.0);
+        cv.fill_rounded(bar_x as f32, (bar_h + 18) as f32, bar_w as f32, 7.0, 3.5, t.outline_variant);
+        cv.fill_rounded(
+            bar_x as f32,
+            (bar_h + 18) as f32,
+            fill_w,
+            7.0,
+            3.5,
+            if st.analysis_cancelling { sem.warn } else { t.primary },
+        );
+        pen.text(
+            pct_x,
+            bar_h + 15,
+            &pct_txt,
+            DESKTOP_LABEL as i32,
+            600,
+            if st.analysis_cancelling { sem.warn } else { t.primary },
+            0,
+        );
+        paint_outlined_btn(
+            cv,
+            pen,
+            t,
+            cancel_x,
+            bar_h + 8,
+            cancel_w,
+            28,
+            DESKTOP_RADIUS,
+            cancel_lbl,
+            DESKTOP_MENU as i32,
+        );
+    } else if st.analyzed {
         let bw = paint_status_pill(cv, pen, hx, bar_h + 10, 24, "Analyzed", ok_bg, sem.ok, true);
         hx += bw + 10;
         let counts = stats.counts_summary();
@@ -1359,7 +1452,52 @@ fn paint_reverse_scene(
             pen.mono(tx + 10, ny + 24, &meta, 11, 400, sub);
             ny += 42;
         }
-        if !st.analyzed && ny + 114 <= body_top + top_h {
+        if st.analysis_active && ny + 114 <= body_top + top_h {
+            let total = st.analysis_names.len().max(1);
+            let step = (st.analysis_index + 1).min(total);
+            let cur = st
+                .analysis_names
+                .get(st.analysis_index)
+                .map(String::as_str)
+                .unwrap_or("Function Start Search");
+            let cx_box = tx + 10;
+            let cw_box = tree_w - 21;
+            let ch_box = 104;
+            ny += 10;
+            cv.fill_rounded(cx_box as f32, ny as f32, cw_box as f32, ch_box as f32, DESKTOP_RADIUS, t.primary_container);
+            cv.stroke_rounded(cx_box as f32, ny as f32, cw_box as f32, ch_box as f32, DESKTOP_RADIUS, t.primary);
+            pen.text(
+                cx_box + 10,
+                ny + 10,
+                &format!("Analyzing in background ({step}/{total} · {:.1}s)", st.analysis_elapsed_secs),
+                DESKTOP_LABEL as i32,
+                600,
+                t.on_primary_container,
+                0,
+            );
+            pen.text(cx_box + 10, ny + 30, cur, 11, 500, t.on_primary_container, 0);
+            pen.text(
+                cx_box + 10,
+                ny + 45,
+                "Listing & tabs remain interactive.",
+                11,
+                400,
+                t.on_primary_container,
+                0,
+            );
+            paint_outlined_btn(
+                cv,
+                pen,
+                t,
+                cx_box + 10,
+                ny + 66,
+                116,
+                26,
+                DESKTOP_RADIUS,
+                "Cancel analysis",
+                DESKTOP_LABEL as i32,
+            );
+        } else if !st.analyzed && ny + 114 <= body_top + top_h {
             let cx_box = tx + 10;
             let cw_box = tree_w - 21;
             let ch_box = 104;
@@ -2079,6 +2217,51 @@ fn paint_pages(
             paint_reverse_scene(cv, pen, light_spec, &tiny_unanalyzed, "functions");
         },
     );
+
+    // Reverse workspace (Light, live mid-analysis state with progress bar, elapsed time, Cancel)
+    {
+        let mut mid = load_tiny_fixture(false);
+        let defaults: Vec<String> = ghidrust_core::analyzer_catalog()
+            .into_iter()
+            .filter(|a| a.default_enabled)
+            .map(|a| a.name)
+            .collect();
+        let fn_idx = defaults
+            .iter()
+            .position(|n| n == "Function Start Search")
+            .unwrap_or(3);
+        let cur_name = defaults
+            .get(fn_idx)
+            .map(String::as_str)
+            .unwrap_or("Function Start Search");
+        let total = defaults.len().max(1);
+        mid.analysis_active = true;
+        mid.analysis_names = defaults.clone();
+        mid.analysis_index = fn_idx;
+        mid.analysis_finished = fn_idx;
+        mid.analysis_elapsed_secs = 1.2;
+        mid.analysis_live_functions = 6;
+        mid.analysis_live_strings = 42;
+        mid.analysis_live_xrefs = 18;
+        let pct = (mid.analysis_finished as f32 / total as f32) * 100.0;
+        mid.status = format!(
+            "Analyzing · {}/{total} · {cur_name} · 1.2s · 6 fn · 42 str · 18 xref · {pct:.0}%",
+            fn_idx + 1
+        );
+        scene(
+            dib,
+            pen,
+            light,
+            labels,
+            "reverse-analyzing.png",
+            &format!("Reverse · {}", mid.status),
+            false,
+            false,
+            |cv, pen, _t| {
+                paint_reverse_scene(cv, pen, light_spec, &mid, "functions");
+            },
+        );
+    }
 
     // Reverse workspace: Right-click context menu over Listing + clean Sections navigator
     {

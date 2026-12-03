@@ -14,6 +14,7 @@ pub enum NetWorkerKind {
     Detect,
     Pivots,
     ConnectionsRefresh,
+    DefendSnapshot,
 }
 
 /// Successful worker payload applied on the UI thread.
@@ -38,6 +39,11 @@ pub enum NetWorkerPayload {
     Connections {
         rows: Vec<ConnectionView>,
         proc_names: std::collections::HashMap<u32, String>,
+    },
+    DefendSnapshot {
+        rows: Vec<ConnectionView>,
+        proc_names: std::collections::HashMap<u32, String>,
+        ifaces: Option<(Vec<String>, Vec<crate::network::IfaceSummary>)>,
     },
 }
 

@@ -937,6 +937,35 @@ impl NetworkState {
                         self.selected_owner = None;
                         self.status = format!("Connections: {}", self.connections.len());
                     }
+                    (
+                        NetWorkerKind::DefendSnapshot,
+                        NetWorkerPayload::DefendSnapshot {
+                            rows,
+                            proc_names,
+                            ifaces,
+                        },
+                    ) => {
+                        if let Some((names, infos)) = ifaces {
+                            self.ifaces = names;
+                            self.iface_infos = infos;
+                            if !self.ifaces.is_empty()
+                                && !self.ifaces.iter().any(|i| i == &self.iface)
+                            {
+                                self.iface = self.ifaces[0].clone();
+                            }
+                        }
+                        self.connections = rows;
+                        if !proc_names.is_empty() {
+                            self.proc_names = proc_names;
+                        }
+                        self.selected_conn = None;
+                        self.selected_owner = None;
+                        self.status = format!(
+                            "Connections: {} · {} interface(s)",
+                            self.connections.len(),
+                            self.iface_infos.len()
+                        );
+                    }
                     _ => {
                         self.last_error = Some("network worker payload kind mismatch".into());
                     }
@@ -1179,7 +1208,16 @@ impl NetworkState {
         }
     }
 
-    pub fn refresh_ifaces(&mut self) {
+    /// Non-blocking selection for GPUI rows: avoids synchronous `OpenProcess` on the UI thread.
+    #[cfg_attr(not(feature = "gpui-shell"), allow(dead_code))]
+    pub fn select_connection_fast(&mut self, idx: usize) {
+        self.selected_conn = Some(idx);
+        self.selected_owner = None;
+        self.last_error = None;
+    }
+
+    /// Collect host network interfaces and friendly names. Safe to invoke on a background thread.
+    pub fn collect_interfaces() -> (Vec<String>, Vec<IfaceSummary>) {
         let raw = list_interfaces();
         let mut infos = Vec::new();
         let mut names = Vec::new();
@@ -1264,6 +1302,52 @@ impl NetworkState {
                 },
             ];
         }
+        (names, infos)
+    }
+
+    /// Refresh active host connections, process names, and optionally OS network interfaces
+    /// on a background worker thread so the UI thread never blocks on `GetAdaptersAddresses`
+    /// or socket/process enumeration.
+    #[cfg_attr(not(feature = "gpui-shell"), allow(dead_code))]
+    pub fn refresh_defend_async(&mut self, include_ifaces: bool) {
+        if self.is_network_busy() {
+            return;
+        }
+        let filter = ConnFilter {
+            pid: self.conn_filter_pid.trim().parse().ok(),
+            path_substr: nonempty(&self.conn_filter_path),
+            proto: nonempty(&self.conn_filter_proto),
+            listening_only: self.conn_listening_only,
+            max: self.conn_max.trim().parse().ok(),
+        };
+        let label = if include_ifaces {
+            "Refreshing connections & interfaces"
+        } else {
+            "Refreshing connections"
+        };
+        if let Err(e) = self.begin_network_job(label, move || {
+            let ifaces = if include_ifaces {
+                Some(Self::collect_interfaces())
+            } else {
+                None
+            };
+            let rows = list_connections(&filter).map_err(|e| e.to_string())?;
+            let proc_names = process_names_snapshot();
+            Ok((
+                NetWorkerKind::DefendSnapshot,
+                NetWorkerPayload::DefendSnapshot {
+                    rows,
+                    proc_names,
+                    ifaces,
+                },
+            ))
+        }) {
+            self.last_error = Some(e);
+        }
+    }
+
+    pub fn refresh_ifaces(&mut self) {
+        let (names, infos) = Self::collect_interfaces();
         self.ifaces = names;
         self.iface_infos = infos;
         if !self.ifaces.iter().any(|i| i == &self.iface) {

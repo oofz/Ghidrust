@@ -18,6 +18,7 @@ use crate::listing::{
     detail_rows, save_decode_prefs, syntax_label, syntax_storage, DecodeUiOpts, WalkMode,
     SYNTAX_VARIANTS,
 };
+use crate::gpui_jobs::{PendingJobRequest, SearchJobKind};
 use crate::gpui_panes::{
     decompile_with_engine, program_reverse_stats, DecompEngine, DecompRecord,
 };
@@ -40,6 +41,7 @@ use ghidrust_core::{
 use ghidrust_net_schema::Confidence;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// State a GPUI click reads and writes. No window, no focus handle.
 pub struct ClickState {
@@ -49,7 +51,7 @@ pub struct ClickState {
     pub line: String,
     pub hits: Vec<String>,
     pub listing_va: Option<u64>,
-    pub program: Option<Program>,
+    pub program: Option<Arc<Program>>,
     pub project: Option<Project>,
     pub network: NetworkState,
     pub debugger: DebuggerState,
@@ -82,6 +84,15 @@ pub struct ClickState {
     pub analysis_finished: usize,
     pub analysis_file: String,
     pub analysis_gpu: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub analysis_elapsed_secs: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub analysis_live_functions: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub analysis_live_strings: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub analysis_live_xrefs: usize,
+    pub analysis_cancelling: bool,
     pub banner: Option<String>,
     pub defend_synced: bool,
     pub palette_open: bool,
@@ -89,7 +100,7 @@ pub struct ClickState {
     pub capture_line: bool,
     pub quit: bool,
     pub index: usize,
-    /// Window clicks set this so live capture, installers, and print can run.
+    /// Window clicks set this so live capture, installers, background jobs, and print can run.
     /// Tests leave it false.
     pub arm_os: bool,
     pub nav: NavHistory,
@@ -121,6 +132,14 @@ pub struct ClickState {
     pub left_tab: String,
     /// Live filter text for the active Reverse left navigator tab.
     pub nav_filter: String,
+    /// Background worker requests drained by `gpui_shell::Shell::put_click`.
+    pub(crate) pending_jobs: Vec<PendingJobRequest>,
+}
+
+impl ClickState {
+    pub(crate) fn program_mut(&mut self) -> Option<&mut Program> {
+        self.program.as_mut().map(Arc::make_mut)
+    }
 }
 
 impl Default for ClickState {
@@ -165,6 +184,11 @@ impl Default for ClickState {
             analysis_finished: 0,
             analysis_file: String::new(),
             analysis_gpu: false,
+            analysis_elapsed_secs: 0.0,
+            analysis_live_functions: 0,
+            analysis_live_strings: 0,
+            analysis_live_xrefs: 0,
+            analysis_cancelling: false,
             banner: None,
             defend_synced: false,
             palette_open: false,
@@ -189,6 +213,7 @@ impl Default for ClickState {
             decompiled_cache: HashMap::new(),
             left_tab: "functions".into(),
             nav_filter: String::new(),
+            pending_jobs: Vec::new(),
         }
     }
 }
@@ -526,6 +551,9 @@ pub const GPUI_ACTIONS: &[&str] = &[
     "listing.ctx.signature",
     "reverse.auto_analyze",
     "reverse.reanalyze",
+    "reverse.cancel_analysis",
+    "analysis.cancel",
+    "search.cancel",
     "reverse.open_and_analyze",
     "reverse.open_file",
     "reverse.tab.functions",
@@ -984,6 +1012,11 @@ pub fn perform(id: &str, st: &mut ClickState) {
         }
         "stage1" => decompile_forced(st, DecompEngine::Stage1),
         "reverse.auto_analyze" | "reverse.reanalyze" => auto_analyze_now(st),
+        "reverse.cancel_analysis" | "analysis.cancel" => cancel_analysis(st),
+        "search.cancel" => {
+            st.pending_jobs.push(PendingJobRequest::CancelSearch);
+            say(st, "Search cancelled");
+        }
         "reverse.open_and_analyze" => open_project_file_reverse(st, true),
         "reverse.open_file" => open_project_file_reverse(st, false),
         "reverse.tab.functions" => switch_left_tab(st, "functions", "Functions"),
@@ -1261,8 +1294,15 @@ pub fn perform(id: &str, st: &mut ClickState) {
             }
         }
         "refresh-ifaces" | "net.capture.refresh_ifaces" => {
-            st.network.refresh_ifaces();
-            say(st, format!("Interfaces {}", st.network.ifaces.len()));
+            if st.arm_os {
+                st.pending_jobs.push(PendingJobRequest::RefreshDefend {
+                    include_ifaces: true,
+                });
+                say(st, "Refreshing interfaces & connections…");
+            } else {
+                st.network.refresh_ifaces();
+                say(st, format!("Interfaces {}", st.network.ifaces.len()));
+            }
         }
         "iface-select" | "net.capture.iface" => {
             let name = st.line.trim();
@@ -1432,11 +1472,18 @@ pub fn perform(id: &str, st: &mut ClickState) {
             st.workspace = "Debug".into();
             st.tool.clear();
             st.debugger.focus_tab(crate::debugger::DebuggerPane::Targets);
-            st.debugger.open_attach_ui();
-            if let Some(err) = st.debugger.live_error.clone() {
-                say(st, err);
+            if st.arm_os {
+                st.debugger.enabled = true;
+                st.debugger.host_open = true;
+                st.pending_jobs.push(PendingJobRequest::RefreshDebugTargets);
+                say(st, "Refreshing targets…");
             } else {
-                say(st, "Refresh targets");
+                st.debugger.open_attach_ui();
+                if let Some(err) = st.debugger.live_error.clone() {
+                    say(st, err);
+                } else {
+                    say(st, "Refresh targets");
+                }
             }
         }
         "dbg-detach" | "dbg.disconnect" | "dbg.detach" => {
@@ -1740,6 +1787,21 @@ fn import_file(st: &mut ClickState) {
         say(st, "Import cancelled");
         return;
     };
+    if st.arm_os {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("binary")
+            .to_string();
+        st.workspace = "Reverse".into();
+        st.tool.clear();
+        st.dialog = None;
+        st.pending_jobs.push(PendingJobRequest::ImportProjectFiles {
+            paths: vec![path],
+        });
+        say(st, format!("Importing & loading {name}…"));
+        return;
+    }
     let entry = {
         let Some(project) = st.project.as_mut() else {
             say(st, "Open a project first");
@@ -1794,6 +1856,31 @@ fn import_paths(st: &mut ClickState) {
         say(st, "Import cancelled");
         return;
     }
+    if st.arm_os {
+        st.workspace = "Reverse".into();
+        st.tool.clear();
+        st.dialog = None;
+        if st.project.is_some() {
+            let n = paths.len();
+            st.pending_jobs
+                .push(PendingJobRequest::ImportProjectFiles { paths });
+            say(st, format!("Importing {n} file(s)…"));
+        } else if let Some(path) = paths.into_iter().last() {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("binary")
+                .to_string();
+            st.pending_jobs.push(PendingJobRequest::LoadPath {
+                path,
+                label: String::new(),
+                run_decomp: true,
+                auto_analyze: false,
+            });
+            say(st, format!("Loading {name}…"));
+        }
+        return;
+    }
     for path in paths {
         if st.project.is_some() {
             st.picked = Some(path);
@@ -1821,6 +1908,25 @@ fn load_tree_file(st: &mut ClickState) {
     }
     if id.is_empty() {
         say(st, "unknown file");
+        return;
+    }
+    if st.arm_os {
+        let Some(entry) = st
+            .project
+            .as_ref()
+            .and_then(|p| p.meta.files.iter().find(|f| f.id == id).cloned())
+        else {
+            say(st, "unknown file");
+            return;
+        };
+        st.workspace = "Reverse".into();
+        st.tool.clear();
+        st.dialog = None;
+        st.pending_jobs.push(PendingJobRequest::LoadProjectFile {
+            file_id: id,
+            auto_analyze: false,
+        });
+        say(st, format!("Loading {}…", entry.display_name));
         return;
     }
     {
@@ -1854,6 +1960,24 @@ fn open_binary(st: &mut ClickState) {
         say(st, "Open binary cancelled");
         return;
     };
+    if st.arm_os {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("binary")
+            .to_string();
+        st.workspace = "Reverse".into();
+        st.tool.clear();
+        st.dialog = None;
+        st.pending_jobs.push(PendingJobRequest::LoadPath {
+            path,
+            label: String::new(),
+            run_decomp: true,
+            auto_analyze: false,
+        });
+        say(st, format!("Loading {name}…"));
+        return;
+    }
     match load_path(&path) {
         Ok(prog) => take_program(st, prog, Some(path), false),
         Err(e) => say(st, format!("error: {e}")),
@@ -1861,7 +1985,7 @@ fn open_binary(st: &mut ClickState) {
 }
 
 fn auto_decompile(st: &mut ClickState) {
-    let Some(prog) = st.program.as_ref() else {
+    let Some(prog) = st.program.as_deref() else {
         return;
     };
     let va = st.listing_va.or(prog.entry).unwrap_or(prog.image_base);
@@ -1869,6 +1993,14 @@ fn auto_decompile(st: &mut ClickState) {
     if let Some(cached) = st.decompiled_cache.get(&entry).cloned() {
         st.decomp = Some(cached.pseudo_c.clone());
         st.decomp_record = Some(cached);
+        return;
+    }
+    if st.arm_os {
+        st.pending_jobs.push(PendingJobRequest::Decompile {
+            va: entry,
+            engine: st.decomp_engine,
+            force: false,
+        });
         return;
     }
     match decompile_with_engine(prog, entry, st.decomp_engine) {
@@ -1898,7 +2030,7 @@ fn take_program(st: &mut ClickState, prog: Program, path: Option<PathBuf>, saved
     st.left_tab = "functions".into();
     st.nav_filter.clear();
     st.binary_path = path;
-    st.program = Some(prog);
+    st.program = Some(Arc::new(prog));
     st.tool.clear();
     st.dialog = None;
     st.workspace = "Reverse".into();
@@ -2063,7 +2195,7 @@ fn parse_c(st: &mut ClickState) {
         }
     };
     let n = types.len();
-    let Some(prog) = st.program.as_mut() else {
+    let Some(prog) = st.program_mut() else {
         say(st, "no program loaded");
         return;
     };
@@ -2078,6 +2210,7 @@ fn close_program(st: &mut ClickState) {
     st.decompiled_cache.clear();
     st.analyzed = false;
     st.analysis_active = false;
+    st.analysis_cancelling = false;
     st.banner = None;
     st.nav_filter.clear();
     st.listing_va = None;
@@ -2090,7 +2223,7 @@ fn close_program(st: &mut ClickState) {
 }
 
 fn current_listing(st: &ClickState) -> Vec<Instruction> {
-    let Some(prog) = st.program.as_ref() else {
+    let Some(prog) = st.program.as_deref() else {
         return Vec::new();
     };
     let va = st.listing_va.or(prog.entry).unwrap_or(prog.image_base);
@@ -2120,7 +2253,16 @@ fn search_memory(st: &mut ClickState) {
     }
     show_tool(st, "search");
     st.capture_line = true;
-    match search_memory_lines(st.program.as_ref(), &st.line) {
+    if st.arm_os && !st.line.trim().is_empty() {
+        let query = st.line.clone();
+        st.last_search = Some("memory".into());
+        st.pending_jobs.push(PendingJobRequest::RunSearch {
+            kind: SearchJobKind::Memory { query },
+        });
+        say(st, "Scanning memory…");
+        return;
+    }
+    match search_memory_lines(st.program.as_deref(), &st.line) {
         Ok((hits, status)) => {
             st.hits = hits;
             st.last_search = Some("memory".into());
@@ -2140,11 +2282,26 @@ fn search_text(st: &mut ClickState) {
         say(st, "Search: empty query");
         return;
     }
-    let Some(prog) = st.program.as_ref() else {
+    let Some(prog) = st.program.as_deref() else {
         say(st, "No program open");
         return;
     };
     let va = st.listing_va.or(prog.entry).unwrap_or(prog.image_base);
+    if st.arm_os {
+        st.last_search = Some("text".into());
+        show_tool(st, "search");
+        st.capture_line = true;
+        st.pending_jobs.push(PendingJobRequest::RunSearch {
+            kind: SearchJobKind::Text {
+                query,
+                case_insensitive: st.search_case,
+                listing_va: va,
+                decode: st.decode.clone(),
+            },
+        });
+        say(st, "Searching program text…");
+        return;
+    }
     let listing = listing_of(&st.decode, prog, va);
     match search_text_lines(Some(prog), &listing, &query, st.search_case) {
         Ok((hits, status)) => {
@@ -2162,7 +2319,15 @@ fn search_strings(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
-    let found = scan_ascii_strings(st.program.as_ref().unwrap(), 4);
+    if st.arm_os {
+        show_tool(st, "strings");
+        st.pending_jobs.push(PendingJobRequest::RunSearch {
+            kind: SearchJobKind::Strings,
+        });
+        say(st, "Scanning strings…");
+        return;
+    }
+    let found = scan_ascii_strings(st.program.as_deref().unwrap(), 4);
     let n = found.len();
     st.hits = found
         .iter()
@@ -2177,7 +2342,15 @@ fn search_crypt(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
-    let found = scan_crypt_constants(st.program.as_ref().unwrap());
+    if st.arm_os {
+        show_tool(st, "search");
+        st.pending_jobs.push(PendingJobRequest::RunSearch {
+            kind: SearchJobKind::CryptConstants,
+        });
+        say(st, "Scanning crypto constants…");
+        return;
+    }
+    let found = scan_crypt_constants(st.program.as_deref().unwrap());
     let n = found.len();
     st.hits = found
         .iter()
@@ -2192,7 +2365,18 @@ fn search_recovered(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
-    let found = recover_obfuscated_strings(st.program.as_ref().unwrap(), &RecoverStringsOpts::default());
+    if st.arm_os {
+        show_tool(st, "search");
+        st.pending_jobs.push(PendingJobRequest::RunSearch {
+            kind: SearchJobKind::RecoveredStrings,
+        });
+        say(st, "Recovering obfuscated strings…");
+        return;
+    }
+    let found = recover_obfuscated_strings(
+        st.program.as_deref().unwrap(),
+        &RecoverStringsOpts::default(),
+    );
     let n = found.len();
     st.hits = found
         .iter()
@@ -2207,7 +2391,15 @@ fn search_caps(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
-    let found = scan_crypto_capabilities(st.program.as_ref().unwrap(), None);
+    if st.arm_os {
+        show_tool(st, "search");
+        st.pending_jobs.push(PendingJobRequest::RunSearch {
+            kind: SearchJobKind::CryptoCapabilities,
+        });
+        say(st, "Scanning crypto capabilities…");
+        return;
+    }
+    let found = scan_crypto_capabilities(st.program.as_deref().unwrap(), None);
     let n = found.len();
     st.hits = found
         .iter()
@@ -2289,7 +2481,15 @@ fn search_tables(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
-    let found = address_table_hits(st.program.as_ref().unwrap());
+    if st.arm_os {
+        show_tool(st, "search");
+        st.pending_jobs.push(PendingJobRequest::RunSearch {
+            kind: SearchJobKind::AddressTables,
+        });
+        say(st, "Scanning address tables…");
+        return;
+    }
+    let found = address_table_hits(st.program.as_deref().unwrap());
     let n = found.len();
     st.hits = found
         .iter()
@@ -2339,11 +2539,22 @@ fn search_xrefs(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
+    if st.arm_os {
+        show_tool(st, "hits");
+        st.pending_jobs.push(PendingJobRequest::RunSearch {
+            kind: SearchJobKind::DirectXrefs {
+                va,
+                decode: st.decode.clone(),
+            },
+        });
+        say(st, format!("Scanning references to {va:#x}…"));
+        return;
+    }
     let listing = {
-        let prog = st.program.as_ref().unwrap();
+        let prog = st.program.as_deref().unwrap();
         listing_of(&st.decode, prog, va)
     };
-    let found = xrefs_to(st.program.as_ref().unwrap(), va, Some(&listing));
+    let found = xrefs_to(st.program.as_deref().unwrap(), va, Some(&listing));
     let n = found.len();
     st.hits = found
         .iter()
@@ -2474,7 +2685,7 @@ fn create_fn(st: &mut ClickState) {
         say(st, "Select a listing address first");
         return;
     };
-    let Some(prog) = st.program.as_mut() else {
+    let Some(prog) = st.program_mut() else {
         say(st, "no program loaded");
         return;
     };
@@ -2553,7 +2764,15 @@ fn checksum(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
-    let prog = st.program.as_ref().unwrap();
+    if st.arm_os {
+        show_tool(st, "hits");
+        st.pending_jobs.push(PendingJobRequest::RunSearch {
+            kind: SearchJobKind::Checksum,
+        });
+        say(st, "Computing checksum…");
+        return;
+    }
+    let prog = st.program.as_deref().unwrap();
     let bytes: Vec<u8> = prog.blocks.iter().flat_map(|b| b.bytes.iter().copied()).collect();
     let report = report_for(prog.name.clone(), &bytes);
     st.hits = vec![format!(
@@ -2958,7 +3177,7 @@ fn bookmarks_delete_cursor(st: &mut ClickState) {
         say(st, "No cursor VA — click a Listing line first");
         return;
     };
-    let prog = st.program.as_mut().unwrap();
+    let prog = st.program_mut().unwrap();
     let mut removed = 0usize;
     for kind in CommentKind::ALL {
         if prog.edits.comments.remove(&(va, *kind)).is_some() {
@@ -2986,7 +3205,7 @@ fn delete_bookmark_id(st: &mut ClickState, rest: &str) {
         .get(kind_idx)
         .copied()
         .unwrap_or(CommentKind::Plate);
-    st.program.as_mut().unwrap().edits.comments.remove(&(va, kind));
+    st.program_mut().unwrap().edits.comments.remove(&(va, kind));
     say(st, format!("Deleted {} bookmark at {va:#x}", kind.label()));
 }
 
@@ -3016,8 +3235,14 @@ fn show_overview(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
-    let lines = overview_lines(st.program.as_ref().unwrap());
-    let name = st.program.as_ref().unwrap().name.clone();
+    if st.arm_os {
+        let name = st.program.as_deref().unwrap().name.clone();
+        show_tool(st, "overview");
+        say(st, format!("Overview · {name}"));
+        return;
+    }
+    let lines = overview_lines(st.program.as_deref().unwrap());
+    let name = st.program.as_deref().unwrap().name.clone();
     st.hits = lines;
     show_tool(st, "overview");
     say(st, format!("Overview · {name}"));
@@ -3076,7 +3301,7 @@ fn dtm_apply(st: &mut ClickState) {
         say(st, "Select a listing address first");
         return;
     };
-    st.program.as_mut().unwrap().edits.set_retype(va, ty.clone());
+    st.program_mut().unwrap().edits.set_retype(va, ty.clone());
     say(st, format!("Type {ty} at {va:#x}"));
 }
 
@@ -3154,10 +3379,10 @@ fn toggle_network_tool(st: &mut ClickState) {
 }
 
 fn wait_stop(st: &mut ClickState) {
-    if st.debugger.session.is_none() {
+    let Some(sid) = st.debugger.session.as_ref().map(|s| s.session_id.clone()) else {
         say(st, "no debug session — wait stop");
         return;
-    }
+    };
     if !st.debugger.is_debug_mode() {
         say(st, "Requires mode=debug");
         return;
@@ -3166,14 +3391,11 @@ fn wait_stop(st: &mut ClickState) {
         say(st, "wait stop");
         return;
     }
-    st.debugger.poll_stop(5000);
-    say(
-        st,
-        st.debugger
-            .live_error
-            .clone()
-            .unwrap_or_else(|| "wait stop".into()),
-    );
+    st.pending_jobs.push(PendingJobRequest::DebugWaitStop {
+        session_id: sid,
+        timeout_ms: 5000,
+    });
+    say(st, "Waiting for stop event…");
 }
 
 fn refresh_debug(st: &mut ClickState) {
@@ -3200,7 +3422,9 @@ fn refresh_debug(st: &mut ClickState) {
 fn refresh_targets(st: &mut ClickState) {
     st.workspace = "Debug".into();
     if st.arm_os {
-        st.debugger.refresh_process_list();
+        st.pending_jobs.push(PendingJobRequest::RefreshDebugTargets);
+        say(st, "Refreshing targets…");
+        return;
     }
     let n = st.debugger.process_list_cache.len();
     say(
@@ -3260,17 +3484,33 @@ fn run_analyze(st: &mut ClickState) {
         say(st, "No program open");
         return;
     }
+    if st.analysis_active {
+        st.dialog = None;
+        say(st, "Analysis already running — click Cancel to stop");
+        return;
+    }
     st.analysis_file = st
         .program
         .as_ref()
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "program".into());
-    st.analysis_names = names;
+    st.analysis_names = names.clone();
     st.analysis_index = 0;
     st.analysis_finished = 0;
     st.analysis_active = true;
+    st.analysis_cancelling = false;
     st.banner = None;
     st.dialog = None;
+    st.tool.clear();
+    st.workspace = "Reverse".into();
+    if st.arm_os {
+        st.pending_jobs.push(PendingJobRequest::StartAnalysis {
+            names,
+            use_gpu: st.analysis_gpu,
+            mark_analyzed: true,
+            focus_left_tab: None,
+        });
+    }
     say(
         st,
         if st.analysis_gpu {
@@ -3279,6 +3519,16 @@ fn run_analyze(st: &mut ClickState) {
             "Analysis started"
         },
     );
+}
+
+fn cancel_analysis(st: &mut ClickState) {
+    if !st.analysis_active {
+        say(st, "No analysis running");
+        return;
+    }
+    st.analysis_cancelling = true;
+    st.pending_jobs.push(PendingJobRequest::CancelAnalysis);
+    say(st, "Cancelling analysis…");
 }
 
 fn add_bookmark(st: &mut ClickState, kind: CommentKind, label: &str) {
@@ -3291,7 +3541,7 @@ fn add_bookmark(st: &mut ClickState, kind: CommentKind, label: &str) {
     } else {
         format!("{label}: {}", st.line.trim())
     };
-    let Some(prog) = st.program.as_mut() else {
+    let Some(prog) = st.program_mut() else {
         say(st, "No program open");
         return;
     };
@@ -3320,7 +3570,7 @@ fn apply_equate(st: &mut ClickState) {
         }
     };
     let name = name.to_string();
-    let Some(prog) = st.program.as_mut() else {
+    let Some(prog) = st.program_mut() else {
         say(st, "No program open");
         return;
     };
@@ -3339,7 +3589,7 @@ fn apply_type(st: &mut ClickState) {
         say(st, "type name is empty");
         return;
     }
-    let Some(prog) = st.program.as_mut() else {
+    let Some(prog) = st.program_mut() else {
         say(st, "No program open");
         return;
     };
@@ -3489,15 +3739,26 @@ fn detail_status(st: &mut ClickState) {
 }
 
 fn decompile_forced(st: &mut ClickState, engine: DecompEngine) {
-    let Some(prog) = st.program.as_ref() else {
+    let Some(prog) = st.program.as_deref() else {
         say(st, "No program open");
         return;
     };
     let va = st.listing_va.or(prog.entry).unwrap_or(prog.image_base);
+    let entry = decompile_entry_for_va(prog, va);
+    let (_, fn_name, _) = crate::gpui_panes::active_function_info(prog, entry);
     st.decomp_engine = engine;
     st.dialog = None;
     st.tool.clear();
     st.workspace = "Reverse".into();
+    if st.arm_os {
+        st.pending_jobs.push(PendingJobRequest::Decompile {
+            va: entry,
+            engine,
+            force: true,
+        });
+        say(st, format!("Decompiling {fn_name} ({})…", engine.badge_label()));
+        return;
+    }
     match decompile_with_engine(prog, va, engine) {
         Ok(rec) => {
             let entry = rec.entry_va;
@@ -3520,7 +3781,11 @@ fn gpu_decompile(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
-    let prog = st.program.as_ref().unwrap();
+    if st.arm_os {
+        decompile_forced(st, DecompEngine::Gpu);
+        return;
+    }
+    let prog = st.program.as_deref().unwrap();
     let va = st.listing_va.or(prog.entry).unwrap_or(prog.image_base);
     let entry = decompile_entry_for_va(prog, va);
     let path = std::env::temp_dir().join("ghidrust-gpui-decompile.txt");
@@ -3561,6 +3826,10 @@ fn auto_analyze_now(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
+    if st.analysis_active {
+        say(st, "Analysis already running — click Cancel to stop");
+        return;
+    }
     let defaults: Vec<String> = ghidrust_core::analyzer_catalog()
         .into_iter()
         .filter(|a| a.default_enabled)
@@ -3583,18 +3852,24 @@ fn auto_analyze_now(st: &mut ClickState) {
             .as_ref()
             .map(|p| p.name.clone())
             .unwrap_or_else(|| "program".into());
-        st.analysis_names = defaults;
+        st.analysis_names = defaults.clone();
         st.analysis_index = 0;
         st.analysis_finished = 0;
         st.analysis_active = true;
+        st.analysis_cancelling = false;
         st.banner = None;
+        st.pending_jobs.push(PendingJobRequest::StartAnalysis {
+            names: defaults,
+            use_gpu: st.analysis_gpu,
+            mark_analyzed: true,
+            focus_left_tab: None,
+        });
         say(st, "Auto Analysis started");
         return;
     }
     let refs: Vec<&str> = defaults.iter().map(String::as_str).collect();
     let res = st
-        .program
-        .as_mut()
+        .program_mut()
         .map(|prog| ghidrust_core::run_analyzers(prog, &refs));
     match res {
         Some(Ok(_report)) => {
@@ -3609,7 +3884,7 @@ fn auto_analyze_now(st: &mut ClickState) {
                 }
             }
             auto_decompile(st);
-            let prog = st.program.as_ref().unwrap();
+            let prog = st.program.as_deref().unwrap();
             let stats = program_reverse_stats(prog);
             let msg = format!("Analyzed {} — {}", prog.name, stats.counts_summary());
             st.banner = Some(msg.clone());
@@ -3621,6 +3896,41 @@ fn auto_analyze_now(st: &mut ClickState) {
 }
 
 fn open_project_file_reverse(st: &mut ClickState, also_analyze: bool) {
+    if st.arm_os {
+        let id = st.line.trim().to_string();
+        if st.project.is_none() {
+            say(st, "Open a project first");
+            return;
+        }
+        if id.is_empty() {
+            say(st, "unknown file");
+            return;
+        }
+        let Some(entry) = st
+            .project
+            .as_ref()
+            .and_then(|p| p.meta.files.iter().find(|f| f.id == id).cloned())
+        else {
+            say(st, "unknown file");
+            return;
+        };
+        st.workspace = "Reverse".into();
+        st.tool.clear();
+        st.dialog = None;
+        st.pending_jobs.push(PendingJobRequest::LoadProjectFile {
+            file_id: id,
+            auto_analyze: also_analyze,
+        });
+        say(
+            st,
+            if also_analyze {
+                format!("Loading & analyzing {}…", entry.display_name)
+            } else {
+                format!("Loading {}…", entry.display_name)
+            },
+        );
+        return;
+    }
     load_tree_file(st);
     if st.program.is_none() {
         return;
@@ -3646,13 +3956,29 @@ fn extract_strings_now(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
+    if st.arm_os {
+        if st.analysis_active {
+            say(st, "Analysis already running — click Cancel to stop");
+            return;
+        }
+        st.left_tab = "strings".into();
+        st.workspace = "Reverse".into();
+        st.tool.clear();
+        st.pending_jobs.push(PendingJobRequest::StartAnalysis {
+            names: vec!["ASCII Strings".into(), "Unicode Strings".into()],
+            use_gpu: false,
+            mark_analyzed: st.analyzed,
+            focus_left_tab: Some("strings".into()),
+        });
+        say(st, "Extracting strings in background…");
+        return;
+    }
     let res = st
-        .program
-        .as_mut()
+        .program_mut()
         .map(|prog| ghidrust_core::run_analyzers(prog, &["ASCII Strings", "Unicode Strings"]));
     match res {
         Some(Ok(_)) => {
-            let count = crate::gpui_panes::string_nav_rows(st.program.as_ref().unwrap(), "").len();
+            let count = crate::gpui_panes::string_nav_rows(st.program.as_deref().unwrap(), "").len();
             st.left_tab = "strings".into();
             st.workspace = "Reverse".into();
             st.tool.clear();
@@ -3779,7 +4105,9 @@ fn block_program(st: &mut ClickState) {
 
 fn refresh_connections(st: &mut ClickState) {
     if st.arm_os {
-        st.network.refresh_connections();
+        st.pending_jobs.push(PendingJobRequest::RefreshDefend {
+            include_ifaces: true,
+        });
     }
 }
 
@@ -3811,6 +4139,31 @@ fn decompile_target_path(st: &mut ClickState, run_decomp: bool) {
         say(
             st,
             format!("Cannot decompile {who}: file not accessible on disk ({path_str})"),
+        );
+        return;
+    }
+    if st.arm_os {
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("binary")
+            .to_string();
+        st.workspace = "Reverse".into();
+        st.tool.clear();
+        st.dialog = None;
+        st.pending_jobs.push(PendingJobRequest::LoadPath {
+            path,
+            label,
+            run_decomp,
+            auto_analyze: false,
+        });
+        say(
+            st,
+            if run_decomp {
+                format!("Loading & decompiling {fname}…")
+            } else {
+                format!("Loading {fname}…")
+            },
         );
         return;
     }
@@ -4071,7 +4424,15 @@ fn il2cpp_stubs(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
-    let stubs = ghidrust_il2cpp::find_resolve_stubs(st.program.as_ref().unwrap(), 64);
+    if st.arm_os {
+        show_tool(st, "hits");
+        st.pending_jobs.push(PendingJobRequest::RunSearch {
+            kind: SearchJobKind::Il2CppStubs,
+        });
+        say(st, "Scanning IL2CPP stubs…");
+        return;
+    }
+    let stubs = ghidrust_il2cpp::find_resolve_stubs(st.program.as_deref().unwrap(), 64);
     let n = stubs.len();
     st.hits = stubs
         .iter()
@@ -4086,7 +4447,7 @@ fn il2cpp_icalls(st: &mut ClickState) {
     if no_program(st) {
         return;
     }
-    match ghidrust_il2cpp::resolve_icalls(st.program.as_mut().unwrap()) {
+    match ghidrust_il2cpp::resolve_icalls(st.program_mut().unwrap()) {
         Ok(report) => {
             let mut lines = Vec::new();
             for table in &report.tables {
@@ -4108,7 +4469,7 @@ fn il2cpp_touch(st: &mut ClickState) {
         say(st, "Touch map cancelled");
         return;
     };
-    let prog = st.program.as_ref();
+    let prog = st.program.as_deref();
     match ghidrust_il2cpp::touch_map(Some(path.as_path()), None, st.line.trim(), prog) {
         Ok(report) => {
             st.hits = report.notes.iter().take(40).cloned().collect();
@@ -4433,7 +4794,7 @@ fn memory_map_toggle(st: &mut ClickState, idx: usize, which: char) {
         return;
     }
     let (name, r, w, x) = {
-        let block = &mut st.program.as_mut().unwrap().blocks[idx];
+        let block = &mut st.program_mut().unwrap().blocks[idx];
         match which {
             'R' => block.readable = !block.readable,
             'W' => block.writable = !block.writable,
@@ -4462,7 +4823,7 @@ fn memory_map_delete(st: &mut ClickState, idx: usize) {
     if !memory_map_block_mut(st, idx) {
         return;
     }
-    let name = st.program.as_mut().unwrap().blocks.remove(idx).name;
+    let name = st.program_mut().unwrap().blocks.remove(idx).name;
     say(st, format!("Memory Map · deleted {name}"));
 }
 
@@ -4516,7 +4877,7 @@ fn memory_map_add(st: &mut ClickState) {
         )
     };
     let name = name.to_string();
-    st.program.as_mut().unwrap().blocks.push(MemoryBlock {
+    st.program_mut().unwrap().blocks.push(MemoryBlock {
         name: name.clone(),
         va,
         size,
@@ -5044,8 +5405,7 @@ mod tests {
         assert!(st.hits.iter().any(|line| line.starts_with("strings ")));
         assert!(st.hits.iter().any(|line| line.starts_with("sections ")));
 
-        st.program
-            .as_mut()
+        st.program_mut()
             .unwrap()
             .edits
             .set_user_type("Widget", "struct Widget { int id; }");
@@ -5571,5 +5931,61 @@ mod tests {
         assert!(st.decomp_record.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arm_os_heavy_actions_enqueue_background_jobs_without_blocking_and_guard_duplicates() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/analysis_lab.pe");
+        let mut st = ClickState::default();
+        st.picked = Some(fixture.clone());
+        // Load synchronously first in test setup
+        perform("file.load", &mut st);
+        assert!(st.program.is_some());
+
+        // Enable live GPUI mode (`arm_os = true`)
+        st.arm_os = true;
+        st.pending_jobs.clear();
+
+        // 1. Auto Analyze returns immediately and enqueues StartAnalysis (no blocking!)
+        perform("reverse.auto_analyze", &mut st);
+        assert!(st.analysis_active);
+        assert_eq!(st.pending_jobs.len(), 1);
+        assert!(matches!(
+            st.pending_jobs[0],
+            PendingJobRequest::StartAnalysis { .. }
+        ));
+
+        // 2. Double-clicking Auto Analyze while active does NOT queue a duplicate job!
+        st.pending_jobs.clear();
+        perform("reverse.auto_analyze", &mut st);
+        assert!(st.pending_jobs.is_empty(), "duplicate analysis must be guarded");
+        assert!(st.status.contains("already running"), "{}", st.status);
+
+        // 3. Cancel queues CancelAnalysis cleanly
+        perform("reverse.cancel_analysis", &mut st);
+        assert!(st.analysis_cancelling);
+        assert_eq!(st.pending_jobs.len(), 1);
+        assert!(matches!(
+            st.pending_jobs[0],
+            PendingJobRequest::CancelAnalysis
+        ));
+
+        // 4. Forced decompile, heavy searches, Defend refresh, and binary load all enqueue jobs
+        st.pending_jobs.clear();
+        perform("decompile.full", &mut st);
+        perform("search.strings", &mut st);
+        perform("search.crypto_constants", &mut st);
+        perform("refresh-ifaces", &mut st);
+        perform("dbg.attach", &mut st);
+        st.picked = Some(fixture);
+        perform("file.load", &mut st);
+        assert_eq!(st.pending_jobs.len(), 6);
+        assert!(matches!(st.pending_jobs[0], PendingJobRequest::Decompile { force: true, .. }));
+        assert!(matches!(st.pending_jobs[1], PendingJobRequest::RunSearch { kind: SearchJobKind::Strings }));
+        assert!(matches!(st.pending_jobs[2], PendingJobRequest::RunSearch { kind: SearchJobKind::CryptConstants }));
+        assert!(matches!(st.pending_jobs[3], PendingJobRequest::RefreshDefend { include_ifaces: true }));
+        assert!(matches!(st.pending_jobs[4], PendingJobRequest::RefreshDebugTargets));
+        assert!(matches!(st.pending_jobs[5], PendingJobRequest::LoadPath { .. }));
     }
 }

@@ -35,6 +35,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 const RAIL_MAIN: [Workspace; 4] = [
@@ -140,7 +141,7 @@ struct Shell {
     dialog: Option<Dialog>,
     status: String,
     project: Option<Project>,
-    program: Option<Program>,
+    program: Option<Arc<Program>>,
     binary_path: Option<PathBuf>,
     listing_va: Option<u64>,
     decomp: Option<String>,
@@ -167,7 +168,16 @@ struct Shell {
     recipe: Vec<String>,
     graph_boxes: Vec<(f32, f32, f32, f32, String)>,
     graph_edges: Vec<(usize, usize, String)>,
-    analysis: Option<AnalysisProgress>,
+    program_gen: u64,
+    next_job_id: u64,
+    decomp_gen: u64,
+    search_gen: u64,
+    analysis_job: Option<crate::gpui_jobs::AnalysisJobHandle>,
+    load_job: Option<crate::gpui_jobs::LoadJobHandle>,
+    decomp_job: Option<crate::gpui_jobs::DecompJobHandle>,
+    cache_job: Option<crate::gpui_jobs::CacheJobHandle>,
+    search_job: Option<crate::gpui_jobs::SearchJobHandle>,
+    debug_job: Option<crate::gpui_jobs::DebugJobHandle>,
     analysis_done_banner: Option<String>,
     gear_open: bool,
     decrypt: DecryptPaneState,
@@ -261,29 +271,25 @@ struct PendingDialog {
     rx: std::sync::mpsc::Receiver<Vec<PathBuf>>,
 }
 
-struct AnalysisProgress {
-    file_label: String,
-    names: Vec<String>,
-    index: usize,
-    finished: usize,
-    use_gpu: bool,
-}
-
 impl Shell {
     fn new(cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
             loop {
-                gpui::Timer::after(Duration::from_millis(80)).await;
-                if this
-                    .update(cx, |shell, cx| {
-                        if shell.poll_background() {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
+                let busy = this.update(cx, |shell, cx| {
+                    if shell.poll_background() {
+                        cx.notify();
+                    }
+                    shell.has_active_background_work()
+                });
+                let Ok(busy) = busy else {
                     break;
-                }
+                };
+                let interval = if busy {
+                    Duration::from_millis(50)
+                } else {
+                    Duration::from_millis(120)
+                };
+                gpui::Timer::after(interval).await;
             }
         })
         .detach();
@@ -321,7 +327,16 @@ impl Shell {
             recipe: Vec::new(),
             graph_boxes: Vec::new(),
             graph_edges: Vec::new(),
-            analysis: None,
+            program_gen: 0,
+            next_job_id: 0,
+            decomp_gen: 0,
+            search_gen: 0,
+            analysis_job: None,
+            load_job: None,
+            decomp_job: None,
+            cache_job: None,
+            search_job: None,
+            debug_job: None,
             analysis_done_banner: None,
             gear_open: false,
             decrypt: DecryptPaneState::default(),
@@ -437,61 +452,142 @@ impl Shell {
         self.nav.push(crate::nav::NavLocation::new(va));
         self.listing_va = Some(va);
         self.reverse_ctx_menu = None;
-        self.auto_decompile_shell();
+        self.request_decompile(va, self.decomp_engine, false);
         self.note(status);
     }
 
-    fn auto_decompile_shell(&mut self) {
-        let Some(prog) = self.program.as_ref() else {
+    /// Non-blocking decompile request: hits `decompiled_cache` instantaneously (0 ms)
+    /// or spawns a generation-guarded background worker on `"ghidrust-gpui-decomp"`.
+    pub(super) fn request_decompile(
+        &mut self,
+        va: u64,
+        engine: crate::gpui_panes::DecompEngine,
+        force: bool,
+    ) {
+        let Some(prog) = self.program.as_ref().map(Arc::clone) else {
             return;
         };
-        let va = self.listing_va.or(prog.entry).unwrap_or(prog.image_base);
-        let entry = crate::menu_actions::decompile_entry_for_va(prog, va);
-        if let Some(cached) = self.decompiled_cache.get(&entry).cloned() {
-            self.decomp = Some(cached.pseudo_c.clone());
-            self.decomp_record = Some(cached);
-            return;
+        let entry = crate::menu_actions::decompile_entry_for_va(&prog, va);
+        if !force {
+            if let Some(cached) = self.decompiled_cache.get(&entry).cloned() {
+                if cached.engine == engine {
+                    self.decomp = Some(cached.pseudo_c.clone());
+                    self.decomp_record = Some(cached);
+                    if self
+                        .decomp_job
+                        .as_ref()
+                        .map(|j| j.entry_va != entry)
+                        .unwrap_or(false)
+                    {
+                        self.decomp_gen = self.decomp_gen.wrapping_add(1);
+                        self.decomp_job = None;
+                    }
+                    return;
+                }
+            }
+            if let Some(in_flight) = self.decomp_job.as_ref() {
+                if in_flight.entry_va == entry && in_flight.engine == engine {
+                    return;
+                }
+            }
         }
-        match crate::gpui_panes::decompile_with_engine(prog, entry, self.decomp_engine) {
-            Ok(rec) => {
-                self.decomp = Some(rec.pseudo_c.clone());
-                self.decompiled_cache.insert(rec.entry_va, rec.clone());
-                self.decomp_record = Some(rec);
+        self.decomp_gen = self.decomp_gen.wrapping_add(1);
+        let gen_id = self.decomp_gen;
+        match crate::gpui_jobs::DecompJobHandle::spawn(
+            self.program_gen,
+            gen_id,
+            prog,
+            entry,
+            engine,
+        ) {
+            Ok(job) => {
+                self.decomp_job = Some(job);
             }
             Err(e) => {
                 self.decomp = Some(format!("// decompile unavailable at {va:#x}: {e}"));
                 self.decomp_record = None;
+                self.decomp_job = None;
             }
         }
     }
 
+    pub(super) fn request_decompile_current(&mut self, force: bool) {
+        let Some(va) = self
+            .listing_va
+            .or_else(|| self.program.as_ref().and_then(|p| p.entry))
+            .or_else(|| self.program.as_ref().map(|p| p.image_base))
+        else {
+            return;
+        };
+        self.request_decompile(va, self.decomp_engine, force);
+    }
+
+    /// Non-blocking Reverse cache check: never scans strings on the UI thread.
+    /// Populates cheap O(sections + imports) stats immediately and spawns a background
+    /// `"ghidrust-gpui-cache"` worker if the full string/import bundle is stale.
     pub(super) fn ensure_reverse_cache(&mut self) {
-        let Some(key) = self.program.as_ref().map(|prog| {
-            let bytes = prog.blocks.iter().map(|b| b.bytes.len()).sum();
-            (
-                prog.name.clone(),
-                prog.image_base,
-                bytes,
-                prog.analysis.functions.len(),
-                prog.analysis.references.len(),
-                prog.analysis.symbols.len(),
-                self.analyzed,
-            )
-        }) else {
+        let Some(prog) = self.program.as_ref().map(Arc::clone) else {
             self.reverse_cache_key = None;
             self.cached_reverse_stats = None;
             self.cached_nav_strings.clear();
             self.cached_nav_imports.clear();
             return;
         };
+        let key = crate::gpui_jobs::reverse_cache_key(&prog, self.analyzed);
         if self.reverse_cache_key.as_ref() == Some(&key) {
             return;
         }
-        let prog = self.program.as_ref().unwrap();
-        self.cached_reverse_stats = Some(crate::gpui_panes::program_reverse_stats(prog));
-        self.cached_nav_strings = crate::gpui_panes::string_nav_rows(prog, "");
-        self.cached_nav_imports = crate::gpui_panes::import_nav_rows(prog, "");
-        self.reverse_cache_key = Some(key);
+        // Populate fast non-scanning metadata immediately so headers never stall.
+        if self.cached_reverse_stats.is_none() {
+            self.cached_reverse_stats = Some(crate::gpui_panes::quick_reverse_stats(&prog, 0));
+        }
+        let already_running = self
+            .cache_job
+            .as_ref()
+            .map(|j| j.want_reverse)
+            .unwrap_or(false);
+        if !already_running {
+            let need_pane = self.pane_cache_key.as_ref()
+                != Some(&crate::gpui_jobs::pane_cache_key(&prog));
+            if let Ok(job) = crate::gpui_jobs::CacheJobHandle::spawn(
+                self.program_gen,
+                prog,
+                self.analyzed,
+                true,
+                need_pane,
+            ) {
+                self.cache_job = Some(job);
+            }
+        }
+    }
+
+    /// Non-blocking Pane cache check (`Entropy`, `Relocations`, `Defined Strings`, `Defined Data`).
+    pub(super) fn request_pane_cache(&mut self) {
+        let Some(prog) = self.program.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let key = crate::gpui_jobs::pane_cache_key(&prog);
+        if self.pane_cache_key.as_ref() == Some(&key) {
+            return;
+        }
+        let already_running = self
+            .cache_job
+            .as_ref()
+            .map(|j| j.want_pane)
+            .unwrap_or(false);
+        if !already_running {
+            let need_rev = self.reverse_cache_key.as_ref()
+                != Some(&crate::gpui_jobs::reverse_cache_key(&prog, self.analyzed));
+            if let Ok(job) = crate::gpui_jobs::CacheJobHandle::spawn(
+                self.program_gen,
+                prog,
+                self.analyzed,
+                need_rev,
+                true,
+            ) {
+                self.cache_job = Some(job);
+            }
+        }
     }
 
     fn ink(&self) -> Ink {
@@ -549,9 +645,25 @@ impl Shell {
         }
     }
 
+    fn has_active_background_work(&self) -> bool {
+        self.analysis_job.is_some()
+            || self.load_job.is_some()
+            || self.decomp_job.is_some()
+            || self.cache_job.is_some()
+            || self.search_job.is_some()
+            || self.debug_job.is_some()
+            || self.network.is_network_busy()
+            || self.pending_dialog.is_some()
+            || self.grok.is_some()
+    }
+
     fn poll_background(&mut self) -> bool {
-        let was_busy = self.network.is_network_busy();
-        let still = self.network.poll_network_job();
+        let mut dirty = false;
+        let was_net_busy = self.network.is_network_busy();
+        let still_net_busy = self.network.poll_network_job();
+        if was_net_busy || still_net_busy {
+            dirty = true;
+        }
         if let Some(session) = &mut self.grok {
             if session.poll_exited() {
                 self.grok = None;
@@ -559,10 +671,61 @@ impl Shell {
                 self.status = self.grok_note.clone();
                 return true;
             }
+            dirty = true;
         }
-        let analysis = self.step_analysis();
-        let dialog = self.poll_dialog();
-        was_busy || still || self.grok.is_some() || analysis || dialog
+        if self.poll_load_job() {
+            dirty = true;
+        }
+        if self.poll_analysis_job() {
+            dirty = true;
+        }
+        if self.poll_decomp_job() {
+            dirty = true;
+        }
+        if self.poll_cache_job() {
+            dirty = true;
+        }
+        if self.poll_search_job() {
+            dirty = true;
+        }
+        if self.poll_debug_job() {
+            dirty = true;
+        }
+        if self.poll_dialog() {
+            dirty = true;
+        }
+        // Keep elapsed-time displays & progress bars alive while any background job runs.
+        if self.analysis_job.is_some()
+            || self.load_job.is_some()
+            || self.decomp_job.is_some()
+            || self.cache_job.is_some()
+            || self.search_job.is_some()
+        {
+            dirty = true;
+        }
+        dirty
+    }
+
+    fn cancel_all_program_jobs(&mut self) {
+        self.program_gen = self.program_gen.wrapping_add(1);
+        self.decomp_gen = self.decomp_gen.wrapping_add(1);
+        self.search_gen = self.search_gen.wrapping_add(1);
+        if let Some(mut job) = self.analysis_job.take() {
+            job.request_cancel();
+        }
+        if let Some(job) = self.load_job.take() {
+            job.request_cancel();
+        }
+        if let Some(job) = self.search_job.take() {
+            job.request_cancel();
+        }
+        self.decomp_job = None;
+        self.cache_job = None;
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.next_job_id = self.next_job_id.wrapping_add(1);
+        self.next_job_id
     }
 
     fn note(&mut self, text: impl Into<String>) {
@@ -596,7 +759,7 @@ impl Shell {
     }
 
     fn take_click(&mut self) -> crate::gpui_click::ClickState {
-        let job = self.analysis.take();
+        let snap = self.analysis_job.as_ref().map(|j| j.snapshot.clone());
         crate::gpui_click::ClickState {
             status: std::mem::take(&mut self.status),
             workspace: self.workspace.label().into(),
@@ -631,12 +794,17 @@ impl Shell {
             graph_edges: std::mem::take(&mut self.graph_edges),
             decomp: self.decomp.take(),
             pdb_path: self.pdb_path.take(),
-            analysis_active: job.is_some(),
-            analysis_names: job.as_ref().map(|j| j.names.clone()).unwrap_or_default(),
-            analysis_index: job.as_ref().map(|j| j.index).unwrap_or(0),
-            analysis_finished: job.as_ref().map(|j| j.finished).unwrap_or(0),
-            analysis_file: job.as_ref().map(|j| j.file_label.clone()).unwrap_or_default(),
-            analysis_gpu: job.as_ref().map(|j| j.use_gpu).unwrap_or(false),
+            analysis_active: snap.is_some(),
+            analysis_names: Vec::new(),
+            analysis_index: snap.as_ref().map(|s| s.current_stage_index).unwrap_or(0),
+            analysis_finished: snap.as_ref().map(|s| s.completed_stages).unwrap_or(0),
+            analysis_file: snap.as_ref().map(|s| s.file_label.clone()).unwrap_or_default(),
+            analysis_gpu: snap.as_ref().map(|s| s.use_gpu).unwrap_or(false),
+            analysis_elapsed_secs: snap.as_ref().map(|s| s.elapsed_secs()).unwrap_or(0.0),
+            analysis_live_functions: snap.as_ref().map(|s| s.functions_found).unwrap_or(0),
+            analysis_live_strings: snap.as_ref().map(|s| s.strings_found).unwrap_or(0),
+            analysis_live_xrefs: snap.as_ref().map(|s| s.xrefs_found).unwrap_or(0),
+            analysis_cancelling: snap.as_ref().map(|s| s.cancelling).unwrap_or(false),
             banner: self.analysis_done_banner.take(),
             defend_synced: self.defend_synced,
             palette_open: self.palette_open,
@@ -661,11 +829,14 @@ impl Shell {
             decompiled_cache: std::mem::take(&mut self.decompiled_cache),
             left_tab: self.left_tab.clone(),
             nav_filter: std::mem::take(&mut self.nav_filter),
+            pending_jobs: Vec::new(),
         }
     }
 
     fn put_click(&mut self, st: crate::gpui_click::ClickState) {
         let status_now = st.status.clone();
+        let pending_jobs = st.pending_jobs;
+        let program_closed = st.program.is_none() && status_now == "Program closed";
         self.status = st.status;
         self.workspace = workspace_from(&st.workspace);
         self.dialog = st.dialog.as_deref().and_then(dialog_from);
@@ -700,17 +871,6 @@ impl Shell {
         self.graph_edges = st.graph_edges;
         self.decomp = st.decomp;
         self.pdb_path = st.pdb_path;
-        self.analysis = if st.analysis_active {
-            Some(AnalysisProgress {
-                file_label: st.analysis_file,
-                names: st.analysis_names,
-                index: st.analysis_index,
-                finished: st.analysis_finished,
-                use_gpu: st.analysis_gpu,
-            })
-        } else {
-            None
-        };
         self.analysis_done_banner = st.banner;
         self.defend_synced = st.defend_synced;
         self.palette_open = st.palette_open;
@@ -739,6 +899,15 @@ impl Shell {
         if st.console_clear {
             self.console.clear();
         }
+        if program_closed {
+            self.cancel_all_program_jobs();
+            self.reverse_cache_key = None;
+            self.cached_reverse_stats = None;
+            self.cached_nav_strings.clear();
+            self.cached_nav_imports.clear();
+            self.pane_cache_key = None;
+            self.overview_key = None;
+        }
         if self.tool == "program" {
             self.left_tab = "sections".into();
         } else if self.tool == "symbol" {
@@ -761,15 +930,136 @@ impl Shell {
         if st.workspace == "Settings" && status_now.starts_with("Ghidrust ") {
             self.settings_page = "About".into();
         }
+        self.dispatch_pending_jobs(pending_jobs);
         let autodecomp = self.program.is_some()
             && self.workspace == Workspace::Reverse
             && self.decomp.is_none()
+            && self.decomp_job.is_none()
             && !crate::gpui_layout::is_inspector(&self.tool);
         if autodecomp {
-            self.auto_decompile_shell();
+            self.request_decompile_current(false);
         }
         let status = self.status.clone();
         self.push_console(&status);
+    }
+
+    fn dispatch_pending_jobs(&mut self, jobs: Vec<crate::gpui_jobs::PendingJobRequest>) {
+        use crate::gpui_jobs::PendingJobRequest;
+        for req in jobs {
+            match req {
+                PendingJobRequest::StartAnalysis {
+                    names,
+                    use_gpu,
+                    mark_analyzed,
+                    focus_left_tab,
+                } => {
+                    self.start_analysis_job(names, use_gpu, mark_analyzed, focus_left_tab);
+                }
+                PendingJobRequest::CancelAnalysis => {
+                    if let Some(job) = self.analysis_job.as_mut() {
+                        job.request_cancel();
+                        self.note("Cancelling analysis…");
+                    }
+                }
+                PendingJobRequest::LoadPath {
+                    path,
+                    label,
+                    run_decomp,
+                    auto_analyze,
+                } => {
+                    let fname = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("binary")
+                        .to_string();
+                    self.start_load_job(
+                        fname,
+                        crate::gpui_jobs::LoadKind::Path {
+                            path,
+                            label,
+                            run_decomp,
+                            auto_analyze,
+                        },
+                    );
+                }
+                PendingJobRequest::LoadProjectFile {
+                    file_id,
+                    auto_analyze,
+                } => {
+                    let Some(project) = self.project.clone() else {
+                        self.note("Open a project first");
+                        continue;
+                    };
+                    let display = project
+                        .meta
+                        .files
+                        .iter()
+                        .find(|f| f.id == file_id)
+                        .map(|f| f.display_name.clone())
+                        .unwrap_or_else(|| file_id.clone());
+                    self.start_load_job(
+                        display,
+                        crate::gpui_jobs::LoadKind::ProjectFile {
+                            project,
+                            file_id,
+                            auto_analyze,
+                        },
+                    );
+                }
+                PendingJobRequest::ImportProjectFiles { paths } => {
+                    let Some(project) = self.project.clone() else {
+                        self.note("Open a project first");
+                        continue;
+                    };
+                    let label = paths
+                        .last()
+                        .and_then(|p| p.file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("binary")
+                        .to_string();
+                    self.start_load_job(
+                        label,
+                        crate::gpui_jobs::LoadKind::ImportProjectFiles { project, paths },
+                    );
+                }
+                PendingJobRequest::Decompile { va, engine, force } => {
+                    self.request_decompile(va, engine, force);
+                }
+                PendingJobRequest::RunSearch { kind } => {
+                    self.start_search_job(kind);
+                }
+                PendingJobRequest::CancelSearch => {
+                    self.search_gen = self.search_gen.wrapping_add(1);
+                    if let Some(job) = self.search_job.take() {
+                        job.request_cancel();
+                    }
+                }
+                PendingJobRequest::RefreshDefend { include_ifaces } => {
+                    self.network.refresh_defend_async(include_ifaces);
+                }
+                PendingJobRequest::RefreshDebugTargets => {
+                    if self.debug_job.is_none() {
+                        match crate::gpui_jobs::DebugJobHandle::spawn_process_list() {
+                            Ok(job) => self.debug_job = Some(job),
+                            Err(e) => self.note(format!("error: {e}")),
+                        }
+                    }
+                }
+                PendingJobRequest::DebugWaitStop {
+                    session_id,
+                    timeout_ms,
+                } => {
+                    if self.debug_job.is_none() {
+                        match crate::gpui_jobs::DebugJobHandle::spawn_wait_stop(
+                            session_id, timeout_ms,
+                        ) {
+                            Ok(job) => self.debug_job = Some(job),
+                            Err(e) => self.note(format!("error: {e}")),
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn open_project(&mut self) {
@@ -830,11 +1120,8 @@ impl Shell {
         self.defend_synced = true;
         self.network.sync_ips_from_os();
         self.network.refresh_vault();
-        if self.network.iface_infos.is_empty() {
-            self.network.refresh_ifaces();
-        }
-        if self.network.connections.is_empty() && !self.network.is_network_busy() {
-            self.network.refresh_connections();
+        if !self.network.is_network_busy() {
+            self.network.refresh_defend_async(true);
         }
         self.network.status = network::ips_toggle_reason(self.network.ips_elevated).into();
     }
@@ -861,99 +1148,624 @@ impl Shell {
         self.act("analyze-run");
     }
 
-    fn step_analysis(&mut self) -> bool {
-        let Some(job) = self.analysis.as_ref() else {
-            return false;
-        };
-        if job.index >= job.names.len() {
-            let label = job.file_label.clone();
-            let n = job.finished;
-            let gpu = job.use_gpu;
-            self.analysis = None;
-            self.analyzed = true;
-            self.decompiled_cache.clear();
-            self.decomp = None;
-            self.decomp_record = None;
-            self.reverse_cache_key = None;
-            if let Some(entry) = self.program.as_ref().and_then(|p| p.entry) {
-                if self.listing_va.is_none() {
-                    self.listing_va = Some(entry);
-                }
-            }
-            self.auto_decompile_shell();
-            self.ensure_reverse_cache();
-            let counts = self
-                .cached_reverse_stats
-                .as_ref()
-                .map(|s| s.counts_summary())
-                .unwrap_or_else(|| "0 functions · 0 strings · 0 imports · 0 xrefs".into());
-            let banner = format!(
-                "Analyzed {label} ({n} analyzer(s)) — {counts}{}",
-                if gpu { " · GPU experimental" } else { "" }
-            );
-            self.analysis_done_banner = Some(banner.clone());
-            self.note(banner);
-            self.workspace = Workspace::Reverse;
-            return true;
+    fn start_analysis_job(
+        &mut self,
+        names: Vec<String>,
+        use_gpu: bool,
+        mark_analyzed: bool,
+        focus_left_tab: Option<String>,
+    ) {
+        if self.analysis_job.is_some() {
+            self.note("Analysis already running — click Cancel to stop");
+            return;
         }
-        let name = job.names[job.index].clone();
-        let label = job.file_label.clone();
-        let step = job.index + 1;
-        let total = job.names.len();
-        let result = self
-            .program
-            .as_mut()
-            .map(|prog| ghidrust_core::run_analyzers(prog, &[name.as_str()]));
-        match result {
-            Some(Ok(report)) => {
-                if let Some(job) = self.analysis.as_mut() {
-                    job.index += 1;
-                    job.finished += report.results.len();
-                }
-                let frac = step as f32 / total.max(1) as f32;
+        let Some(prog) = self.program.as_ref().map(Arc::clone) else {
+            self.note("No program open");
+            return;
+        };
+        if names.is_empty() {
+            self.note("No analyzers selected");
+            return;
+        }
+        let job_id = self.next_id();
+        let project_save = self.project.as_ref().and_then(|proj| {
+            proj.meta
+                .active_id
+                .clone()
+                .map(|id| (proj.clone(), id, self.decode.clone()))
+        });
+        let spec = crate::gpui_jobs::AnalysisJobSpec {
+            job_id,
+            program: prog,
+            names: names.clone(),
+            use_gpu,
+            mark_analyzed,
+            focus_left_tab,
+            focus_va: self.listing_va,
+            decomp_engine: self.decomp_engine,
+            project_save,
+        };
+        match crate::gpui_jobs::AnalysisJobHandle::spawn(spec) {
+            Ok(handle) => {
+                let total = handle.snapshot.total_stages;
+                let file = handle.snapshot.file_label.clone();
+                self.analysis_done_banner = None;
+                self.analysis_job = Some(handle);
                 self.note(format!(
-                    "{label} — {step}/{total} · {name} · {:.0}%",
-                    frac * 100.0
+                    "Analyzing {file} ({total} analyzer(s)) in background…"
                 ));
             }
-            Some(Err(e)) => {
-                self.analysis = None;
+            Err(e) => {
                 self.note(format!("error: {e}"));
             }
-            None => {
-                self.analysis = None;
-                self.note("No program open");
+        }
+    }
+
+    fn start_default_analysis_job(&mut self) {
+        let defaults: Vec<String> = ghidrust_core::analyzer_catalog()
+            .into_iter()
+            .filter(|a| a.default_enabled)
+            .map(|a| a.name)
+            .collect();
+        self.analyze_on = ghidrust_core::analyzer_catalog()
+            .into_iter()
+            .map(|a| (a.name, a.default_enabled))
+            .collect();
+        self.start_analysis_job(defaults, false, true, None);
+    }
+
+    fn start_load_job(&mut self, label: String, kind: crate::gpui_jobs::LoadKind) {
+        if let Some(prev) = self.load_job.take() {
+            prev.request_cancel();
+        }
+        let job_id = self.next_id();
+        match crate::gpui_jobs::LoadJobHandle::spawn(job_id, label.clone(), kind, self.decomp_engine)
+        {
+            Ok(handle) => {
+                self.load_job = Some(handle);
+                self.note(format!("Loading {label}…"));
+            }
+            Err(e) => self.note(format!("error: {e}")),
+        }
+    }
+
+    fn start_search_job(&mut self, kind: crate::gpui_jobs::SearchJobKind) {
+        let Some(prog) = self.program.as_ref().map(Arc::clone) else {
+            self.note("No program open");
+            return;
+        };
+        if let Some(prev) = self.search_job.take() {
+            prev.request_cancel();
+        }
+        self.search_gen = self.search_gen.wrapping_add(1);
+        let sgen = self.search_gen;
+        let label = kind.label();
+        match crate::gpui_jobs::SearchJobHandle::spawn(self.program_gen, sgen, prog, kind) {
+            Ok(handle) => {
+                self.search_job = Some(handle);
+                self.note(format!("{label}…"));
+            }
+            Err(e) => self.note(format!("error: {e}")),
+        }
+    }
+
+    fn apply_reverse_cache_bundle(&mut self, bundle: crate::gpui_jobs::ReverseCacheBundle) {
+        self.reverse_cache_key = Some(bundle.key);
+        self.cached_reverse_stats = Some(bundle.stats);
+        self.cached_nav_strings = bundle.strings;
+        self.cached_nav_imports = bundle.imports;
+        self.overview_key = Some(bundle.overview_key);
+        self.overview_lines = bundle.overview_lines;
+    }
+
+    fn apply_pane_cache_bundle(&mut self, bundle: crate::gpui_jobs::PaneCacheBundle) {
+        self.pane_cache_key = Some(bundle.key);
+        self.cached_entropy = bundle.entropy;
+        self.cached_relocs = bundle.relocs;
+        self.cached_strings = bundle.strings;
+        self.cached_data = bundle.data;
+    }
+
+    fn poll_load_job(&mut self) -> bool {
+        let Some(job) = self.load_job.as_ref() else {
+            return false;
+        };
+        let active_id = job.job_id;
+        match job.try_recv() {
+            Ok(Some(msg)) => {
+                self.load_job = None;
+                match msg {
+                    crate::gpui_jobs::LoadMsg::Finished {
+                        job_id,
+                        program,
+                        binary_path,
+                        updated_project,
+                        has_saved_analysis,
+                        auto_analyze_after,
+                        source_label,
+                        imported,
+                        run_decomp,
+                        reverse_cache,
+                        decomp_record,
+                        ..
+                    } => {
+                        if job_id != active_id {
+                            return true;
+                        }
+                        self.cancel_all_program_jobs();
+                        if let Some(proj) = updated_project {
+                            self.project = Some(proj);
+                            self.workspace_ready = true;
+                        }
+                        let name = program.name.clone();
+                        let entry = program
+                            .entry
+                            .or_else(|| program.sections.first().map(|s| s.va));
+                        self.nav = crate::nav::NavHistory::default();
+                        if let Some(va) = entry {
+                            self.nav.push(crate::nav::NavLocation::new(va));
+                        }
+                        self.listing_va = entry;
+                        self.binary_path = binary_path;
+                        self.program = Some(program);
+                        self.analyzed = has_saved_analysis;
+                        self.analysis_done_banner = None;
+                        self.decompiled_cache.clear();
+                        self.pane_cache_key = None;
+                        self.left_tab = "functions".into();
+                        self.nav_filter.clear();
+                        self.tool.clear();
+                        self.dialog = None;
+                        self.palette_open = false;
+                        self.capture_line = false;
+                        self.workspace = Workspace::Reverse;
+                        self.apply_reverse_cache_bundle(reverse_cache);
+                        if let Some(rec) = decomp_record {
+                            self.decomp = Some(rec.pseudo_c.clone());
+                            self.decompiled_cache.insert(rec.entry_va, rec.clone());
+                            self.decomp_record = Some(rec);
+                        } else {
+                            self.decomp = None;
+                            self.decomp_record = None;
+                        }
+                        let status = if imported {
+                            if has_saved_analysis {
+                                format!("Imported & loaded {name} with saved analysis")
+                            } else {
+                                format!(
+                                    "Imported & loaded {name} — click Auto Analyze to discover functions"
+                                )
+                            }
+                        } else if !source_label.is_empty() {
+                            if run_decomp {
+                                format!("Loaded & decompiled {name} from {source_label}")
+                            } else {
+                                format!("Loaded {name} from {source_label} in Reverse")
+                            }
+                        } else if has_saved_analysis {
+                            format!("Loaded {name} with saved analysis")
+                        } else {
+                            format!("Loaded {name} — not analyzed yet (click Auto Analyze)")
+                        };
+                        self.note(status);
+                        if auto_analyze_after && !has_saved_analysis {
+                            self.start_default_analysis_job();
+                        }
+                    }
+                    crate::gpui_jobs::LoadMsg::Cancelled { job_id } => {
+                        if job_id == active_id {
+                            self.note("Load cancelled");
+                        }
+                    }
+                    crate::gpui_jobs::LoadMsg::Error { job_id, error } => {
+                        if job_id == active_id {
+                            self.note(error);
+                        }
+                    }
+                }
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                self.load_job = None;
+                self.note(format!("error: {e}"));
+                true
+            }
+        }
+    }
+
+    fn poll_analysis_job(&mut self) -> bool {
+        let msgs = {
+            let Some(job) = self.analysis_job.as_ref() else {
+                return false;
+            };
+            match job.drain_messages() {
+                Ok(msgs) => msgs,
+                Err(e) => {
+                    self.analysis_job = None;
+                    self.note(format!("error: {e}"));
+                    return true;
+                }
+            }
+        };
+        if msgs.is_empty() {
+            return false;
+        }
+        for msg in msgs {
+            match msg {
+                crate::gpui_jobs::AnalysisMsg::StageStarted {
+                    job_id,
+                    index,
+                    total,
+                    analyzer_name,
+                    worker_thread,
+                } => {
+                    if let Some(job) = self.analysis_job.as_mut() {
+                        if job.snapshot.job_id == job_id {
+                            job.snapshot.current_stage_index = index;
+                            job.snapshot.total_stages = total;
+                            job.snapshot.current_analyzer = analyzer_name.clone();
+                            job.snapshot.worker_thread = Some(worker_thread);
+                            let label = job.snapshot.file_label.clone();
+                            let step = index + 1;
+                            self.status = format!(
+                                "Analyzing {label} — {step}/{total} · {analyzer_name}"
+                            );
+                        }
+                    }
+                }
+                crate::gpui_jobs::AnalysisMsg::StageFinished {
+                    job_id,
+                    index,
+                    analyzer_name,
+                    detail,
+                    functions_found,
+                    strings_found,
+                    xrefs_found,
+                    rtti_found,
+                    worker_thread,
+                    ..
+                } => {
+                    let mut log_line = None;
+                    if let Some(job) = self.analysis_job.as_mut() {
+                        if job.snapshot.job_id == job_id {
+                            job.snapshot.completed_stages = index + 1;
+                            job.snapshot.detail = detail.clone();
+                            job.snapshot.functions_found = functions_found;
+                            job.snapshot.strings_found = strings_found;
+                            job.snapshot.xrefs_found = xrefs_found;
+                            job.snapshot.rtti_found = rtti_found;
+                            job.snapshot.worker_thread = Some(worker_thread);
+                            log_line = Some(format!(
+                                "[{}/{}] {} — {}",
+                                index + 1,
+                                job.snapshot.total_stages,
+                                analyzer_name,
+                                if detail.is_empty() { "ok" } else { &detail }
+                            ));
+                        }
+                    }
+                    if let Some(line) = log_line {
+                        self.push_console(&line);
+                    }
+                }
+                crate::gpui_jobs::AnalysisMsg::Finalizing { job_id, detail } => {
+                    if let Some(job) = self.analysis_job.as_mut() {
+                        if job.snapshot.job_id == job_id {
+                            job.snapshot.finalizing = true;
+                            job.snapshot.detail = detail.clone();
+                            self.status = detail;
+                        }
+                    }
+                }
+                crate::gpui_jobs::AnalysisMsg::Finished {
+                    job_id,
+                    mut program,
+                    outputs_count,
+                    use_gpu,
+                    reverse_cache,
+                    pane_cache,
+                    decomp_record,
+                    elapsed_ms,
+                    saved_to_project,
+                    ..
+                } => {
+                    let Some(active) = self.analysis_job.as_ref() else {
+                        continue;
+                    };
+                    if active.snapshot.job_id != job_id {
+                        continue;
+                    }
+                    let label = active.snapshot.file_label.clone();
+                    let mark_analyzed = active.snapshot.mark_analyzed;
+                    let focus_left_tab = active.snapshot.focus_left_tab.clone();
+                    self.analysis_job = None;
+
+                    // Preserve any edits made by the user on the UI thread while analyzing.
+                    if let Some(prev) = self.program.as_ref() {
+                        let prev_edits = &prev.edits;
+                        let new_edits = &program.edits;
+                        if prev_edits.renames.len() > new_edits.renames.len()
+                            || prev_edits.comments.len() > new_edits.comments.len()
+                            || prev_edits.retypes.len() > new_edits.retypes.len()
+                            || prev_edits.equates.len() > new_edits.equates.len()
+                        {
+                            let merged = Arc::make_mut(&mut program);
+                            for (k, v) in &prev_edits.renames {
+                                merged.edits.renames.entry(*k).or_insert_with(|| v.clone());
+                            }
+                            for (k, v) in &prev_edits.comments {
+                                merged.edits.comments.entry(*k).or_insert_with(|| v.clone());
+                            }
+                            for (k, v) in &prev_edits.retypes {
+                                merged.edits.retypes.entry(*k).or_insert_with(|| v.clone());
+                            }
+                        }
+                    }
+
+                    self.program_gen = self.program_gen.wrapping_add(1);
+                    self.decomp_gen = self.decomp_gen.wrapping_add(1);
+                    self.decomp_job = None;
+                    self.cache_job = None;
+                    if let Some(entry) = program.entry {
+                        if self.listing_va.is_none() {
+                            self.listing_va = Some(entry);
+                        }
+                    }
+                    self.program = Some(program);
+                    if mark_analyzed {
+                        self.analyzed = true;
+                    }
+                    if let Some(tab) = focus_left_tab {
+                        self.left_tab = tab;
+                    }
+                    self.decompiled_cache.clear();
+                    if let Some(rec) = decomp_record {
+                        self.decomp = Some(rec.pseudo_c.clone());
+                        self.decompiled_cache.insert(rec.entry_va, rec.clone());
+                        self.decomp_record = Some(rec);
+                    } else {
+                        self.decomp = None;
+                        self.decomp_record = None;
+                    }
+                    let counts = reverse_cache.stats.counts_summary();
+                    self.apply_reverse_cache_bundle(reverse_cache);
+                    self.apply_pane_cache_bundle(pane_cache);
+                    let secs = elapsed_ms as f32 / 1000.0;
+                    let banner = format!(
+                        "Analyzed {label} ({outputs_count} analyzer(s) in {secs:.1}s) — {counts}{}{}",
+                        if use_gpu { " · GPU experimental" } else { "" },
+                        if saved_to_project { " · Saved" } else { "" }
+                    );
+                    self.analysis_done_banner = Some(banner.clone());
+                    self.note(banner);
+                    if self.workspace == Workspace::Project {
+                        self.workspace = Workspace::Reverse;
+                    }
+                }
+                crate::gpui_jobs::AnalysisMsg::Cancelled {
+                    job_id,
+                    completed_stages,
+                    total_stages,
+                    partial_program,
+                    reverse_cache,
+                    elapsed_ms,
+                    ..
+                } => {
+                    let matches = self
+                        .analysis_job
+                        .as_ref()
+                        .map(|j| j.snapshot.job_id == job_id)
+                        .unwrap_or(false);
+                    if !matches {
+                        continue;
+                    }
+                    self.analysis_job = None;
+                    if let Some(partial) = partial_program {
+                        self.program_gen = self.program_gen.wrapping_add(1);
+                        self.program = Some(partial);
+                        if let Some(cache) = reverse_cache {
+                            self.apply_reverse_cache_bundle(cache);
+                        } else {
+                            self.reverse_cache_key = None;
+                        }
+                    }
+                    let secs = elapsed_ms as f32 / 1000.0;
+                    self.note(format!(
+                        "Analysis cancelled ({completed_stages}/{total_stages} completed in {secs:.1}s)"
+                    ));
+                }
+                crate::gpui_jobs::AnalysisMsg::Error {
+                    job_id,
+                    error,
+                    elapsed_ms,
+                    ..
+                } => {
+                    let matches = self
+                        .analysis_job
+                        .as_ref()
+                        .map(|j| j.snapshot.job_id == job_id)
+                        .unwrap_or(false);
+                    if !matches {
+                        continue;
+                    }
+                    self.analysis_job = None;
+                    let secs = elapsed_ms as f32 / 1000.0;
+                    self.note(format!("Analysis error ({secs:.1}s): {error}"));
+                }
             }
         }
         true
     }
 
-    fn analysis_fraction(&self) -> Option<(String, f32)> {
-        let job = self.analysis.as_ref()?;
-        let n = job.names.len().max(1);
-        let step = (job.index + 1).min(n);
-        let frac = if job.names.is_empty() {
-            1.0
-        } else {
-            job.index as f32 / job.names.len() as f32
+    fn poll_decomp_job(&mut self) -> bool {
+        let Some(job) = self.decomp_job.as_ref() else {
+            return false;
         };
-        let cur = job
-            .names
-            .get(job.index)
-            .map(|s| s.as_str())
-            .unwrap_or("finishing…");
-        Some((
-            format!(
-                "{} — {step}/{n} · {cur}{}",
-                job.file_label,
-                if job.use_gpu {
-                    " · GPU experimental"
-                } else {
-                    ""
+        match job.try_recv() {
+            Ok(Some(msg)) => {
+                self.decomp_job = None;
+                match msg {
+                    crate::gpui_jobs::DecompMsg::Done {
+                        program_gen,
+                        decomp_gen,
+                        record,
+                        ..
+                    } => {
+                        if program_gen != self.program_gen || decomp_gen != self.decomp_gen {
+                            // Stale out-of-order response from an earlier function click or program.
+                            return true;
+                        }
+                        let badge = record.engine.badge_label();
+                        let name = record.fn_name.clone();
+                        let entry = record.entry_va;
+                        self.decomp = Some(record.pseudo_c.clone());
+                        self.decompiled_cache.insert(entry, record.clone());
+                        self.decomp_record = Some(record);
+                        self.push_console(&format!("{badge}: {name} at {entry:#x}"));
+                    }
+                    crate::gpui_jobs::DecompMsg::Error {
+                        program_gen,
+                        decomp_gen,
+                        entry_va,
+                        error,
+                    } => {
+                        if program_gen != self.program_gen || decomp_gen != self.decomp_gen {
+                            return true;
+                        }
+                        self.decomp = Some(format!("// decompile unavailable at {entry_va:#x}: {error}"));
+                        self.decomp_record = None;
+                        self.push_console(&format!("Decompile unavailable at {entry_va:#x}: {error}"));
+                    }
                 }
-            ),
-            frac,
-        ))
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                self.decomp_job = None;
+                self.push_console(&format!("Decompile worker error: {e}"));
+                true
+            }
+        }
+    }
+
+    fn poll_cache_job(&mut self) -> bool {
+        let Some(job) = self.cache_job.as_ref() else {
+            return false;
+        };
+        match job.try_recv() {
+            Ok(Some(res)) => {
+                self.cache_job = None;
+                if res.program_gen != self.program_gen {
+                    return true;
+                }
+                if let Some(rev) = res.reverse {
+                    self.apply_reverse_cache_bundle(rev);
+                }
+                if let Some(pane) = res.pane {
+                    self.apply_pane_cache_bundle(pane);
+                }
+                true
+            }
+            Ok(None) => false,
+            Err(_) => {
+                self.cache_job = None;
+                true
+            }
+        }
+    }
+
+    fn poll_search_job(&mut self) -> bool {
+        let Some(job) = self.search_job.as_ref() else {
+            return false;
+        };
+        match job.try_recv() {
+            Ok(Some(res)) => {
+                self.search_job = None;
+                if res.program_gen != self.program_gen || res.search_gen != self.search_gen {
+                    return true;
+                }
+                self.hits = res.hits;
+                if let Some(tag) = res.last_search {
+                    self.last_search = last_search_from(tag);
+                }
+                if self.tool.is_empty() {
+                    self.tool = res.tool.to_string();
+                }
+                self.note(res.status);
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                self.search_job = None;
+                self.note(format!("Search error: {e}"));
+                true
+            }
+        }
+    }
+
+    fn poll_debug_job(&mut self) -> bool {
+        let Some(job) = self.debug_job.as_ref() else {
+            return false;
+        };
+        match job.try_recv() {
+            Ok(Some(msg)) => {
+                self.debug_job = None;
+                match msg {
+                    crate::gpui_jobs::DebugJobMsg::ProcessList(Ok(procs)) => {
+                        let n = procs.len();
+                        self.debugger.live_error = None;
+                        self.debugger.process_list_cache = procs;
+                        self.note(format!("Targets {n}"));
+                    }
+                    crate::gpui_jobs::DebugJobMsg::ProcessList(Err(e)) => {
+                        self.debugger.live_error = Some(e.clone());
+                        self.note(e);
+                    }
+                    crate::gpui_jobs::DebugJobMsg::WaitStop(Ok(wr)) => {
+                        if let Some(ev) = wr.event {
+                            let summary = format!(
+                                "Stop {} tid={} rip={:#x}",
+                                ev.reason, ev.thread_id, ev.rip
+                            );
+                            self.debugger.active_thread_id = Some(ev.thread_id);
+                            if let Some(regs) = &ev.registers {
+                                self.debugger.registers_cache = Some(regs.clone());
+                            }
+                            if self.debugger.follow_pc {
+                                self.debugger.mem_bytes_va_input = format!("{:#x}", ev.rip);
+                            }
+                            self.debugger.last_stop = Some(ev);
+                            self.debugger.live_error = None;
+                            self.debugger.refresh_debug_views();
+                            self.note(summary);
+                        } else if !wr.ok && wr.code.as_deref() != Some("wait_timeout") {
+                            let err = wr.message.or(wr.code).unwrap_or_else(|| "wait failed".into());
+                            self.debugger.live_error = Some(err.clone());
+                            self.note(err);
+                        } else {
+                            self.note("Wait stop timed out (no stop event)");
+                        }
+                    }
+                    crate::gpui_jobs::DebugJobMsg::WaitStop(Err(e)) => {
+                        self.debugger.live_error = Some(e.clone());
+                        self.note(e);
+                    }
+                }
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                self.debug_job = None;
+                self.note(format!("Debugger worker error: {e}"));
+                true
+            }
+        }
+    }
+
+    pub(super) fn analysis_fraction(&self) -> Option<(String, f32, bool)> {
+        let snap = &self.analysis_job.as_ref()?.snapshot;
+        Some((snap.stage_label(), snap.fraction(), snap.cancelling))
     }
 
     fn go_to_buf(&mut self) {
@@ -1456,8 +2268,8 @@ impl Shell {
     }
 
     fn connection_rows(&mut self, rows: &mut Vec<AnyElement>, ink: Ink, cx: &mut Context<Self>) {
-        if self.network.iface_infos.is_empty() {
-            self.network.refresh_ifaces();
+        if self.network.iface_infos.is_empty() && !self.network.is_network_busy() {
+            self.network.refresh_defend_async(true);
         }
         let enriched_all = self.network.enriched_connections();
         let usages = crate::network::correlate_interfaces(&self.network.iface_infos, &enriched_all);
@@ -1548,12 +2360,15 @@ impl Shell {
             ))
             .child(frame::compact_action(
                 "refresh-conns",
-                "Refresh",
+                if self.network.is_network_busy() {
+                    "Refreshing…"
+                } else {
+                    "Refresh"
+                },
                 ink,
-                false,
+                self.network.is_network_busy(),
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    this.network.refresh_ifaces();
-                    this.network.refresh_connections();
+                    this.network.refresh_defend_async(true);
                     cx.notify();
                 }),
             ));
@@ -1954,7 +2769,7 @@ impl Shell {
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseUpEvent, _, cx| {
                             cx.stop_propagation();
-                            this.network.select_connection(orig_idx);
+                            this.network.select_connection_fast(orig_idx);
                             this.decompile_connection_target(&exe_p, &lbl);
                             cx.notify();
                         }),
@@ -2122,7 +2937,7 @@ impl Shell {
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseUpEvent, _, cx| {
                         this.conn_ctx_menu = None;
-                        this.network.select_connection(orig_idx);
+                        this.network.select_connection_fast(orig_idx);
                         cx.notify();
                     }),
                 )
@@ -2132,7 +2947,7 @@ impl Shell {
                         cx.stop_propagation();
                         this.menu_open.clear();
                         this.gear_open = false;
-                        this.network.select_connection(orig_idx);
+                        this.network.select_connection_fast(orig_idx);
                         let mut m = ctx_template.clone();
                         m.x = f32::from(ev.position.x);
                         m.y = f32::from(ev.position.y);
@@ -2150,8 +2965,8 @@ impl Shell {
     }
 
     fn capture_rows(&mut self, rows: &mut Vec<AnyElement>, ink: Ink, cx: &mut Context<Self>) {
-        if self.network.iface_infos.is_empty() {
-            self.network.refresh_ifaces();
+        if self.network.iface_infos.is_empty() && !self.network.is_network_busy() {
+            self.network.refresh_defend_async(true);
         }
         let enriched = self.network.enriched_connections();
         let usages = crate::network::correlate_interfaces(&self.network.iface_infos, &enriched);
@@ -2176,12 +2991,15 @@ impl Shell {
                 )
                 .child(frame::compact_action(
                     "refresh-ifaces",
-                    "Refresh interfaces",
+                    if self.network.is_network_busy() {
+                        "Refreshing…"
+                    } else {
+                        "Refresh interfaces"
+                    },
                     ink,
-                    false,
+                    self.network.is_network_busy(),
                     cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        this.network.refresh_ifaces();
-                        this.network.refresh_connections();
+                        this.network.refresh_defend_async(true);
                         cx.notify();
                     }),
                 ))
@@ -3570,11 +4388,37 @@ impl Shell {
     }
 
     fn status_text(&self) -> String {
-        if let Some((label, frac)) = self.analysis_fraction() {
+        if let Some(load) = &self.load_job {
+            let secs = load.started_at.elapsed().as_secs_f32();
             return format!(
-                "{} · {label} · {:.0}%",
+                "{} · Loading {}… ({secs:.1}s)",
+                self.workspace.label(),
+                load.label
+            );
+        }
+        if let Some((label, frac, cancelling)) = self.analysis_fraction() {
+            let prefix = if cancelling { "Cancelling" } else { "Analyzing" };
+            return format!(
+                "{} · {prefix} · {label} · {:.0}%",
                 self.workspace.label(),
                 frac * 100.0
+            );
+        }
+        if let Some(decomp) = &self.decomp_job {
+            let secs = decomp.started_at.elapsed().as_secs_f32();
+            return format!(
+                "{} · Decompiling {} ({:#x})… ({secs:.1}s)",
+                self.workspace.label(),
+                decomp.fn_name,
+                decomp.entry_va
+            );
+        }
+        if let Some(search) = &self.search_job {
+            let secs = search.started_at.elapsed().as_secs_f32();
+            return format!(
+                "{} · {}… ({secs:.1}s)",
+                self.workspace.label(),
+                search.label
             );
         }
         if let Some(banner) = &self.analysis_done_banner {
@@ -3662,26 +4506,97 @@ impl Shell {
         if self.workspace == Workspace::Reverse && self.program.is_some() && self.dialog.is_none() {
             return Vec::new();
         }
-        if let Some((label, frac)) = self.analysis_fraction() {
-            let width = (frac.clamp(0.0, 1.0) * 360.0).max(2.0);
+        if let Some((label, frac, cancelling)) = self.analysis_fraction() {
+            let file_label = self
+                .analysis_job
+                .as_ref()
+                .map(|j| j.snapshot.file_label.clone())
+                .unwrap_or_default();
+            let width = (frac.clamp(0.0, 1.0) * 200.0).max(8.0);
             return vec![div()
                 .flex()
-                .flex_col()
-                .gap_1()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
                 .px(px(12.))
-                .py(px(8.))
+                .py(px(6.))
                 .bg(rgb(ink.bar))
                 .border_b_1()
                 .border_color(rgb(ink.outline))
-                .child(text_line(label, ink))
                 .child(
                     div()
-                        .w(px(360.))
-                        .h(px(8.))
-                        .bg(rgb(ink.outline))
-                        .child(div().w(px(width)).h(px(8.)).bg(rgb(ink.selected))),
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .gap(px(10.))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(rgb(if cancelling { ink.warn_bg } else { ink.selected }))
+                                .border_1()
+                                .border_color(rgb(if cancelling { ink.warn } else { ink.primary }))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(if cancelling { ink.warn } else { ink.on_selected }))
+                                .whitespace_nowrap()
+                                .child(if cancelling {
+                                    "Cancelling…"
+                                } else {
+                                    "Analyzing…"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(px(DESKTOP_LABEL))
+                                .text_color(rgb(ink.on_surface))
+                                .child(format!("{file_label} · {label}")),
+                        ),
                 )
-                .child(text_line(format!("{:.0}%", frac * 100.0), ink))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(200.))
+                                .h(px(7.))
+                                .rounded_full()
+                                .bg(rgb(ink.outline))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .w(px(width))
+                                        .h(px(7.))
+                                        .rounded_full()
+                                        .bg(rgb(ink.primary)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(DESKTOP_LABEL))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(ink.primary))
+                                .child(format!("{:.0}%", frac * 100.0)),
+                        )
+                        .child(frame::compact_action(
+                            "strip-cancel-analysis",
+                            if cancelling { "Cancelling…" } else { "Cancel" },
+                            ink,
+                            cancelling,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("reverse.cancel_analysis");
+                                cx.notify();
+                            }),
+                        )),
+                )
                 .into_any_element()];
         }
         let Some(banner) = self.analysis_done_banner.clone() else {
@@ -4544,6 +5459,9 @@ mod tests {
             "bookmarks.delete",
             "reverse.auto_analyze",
             "reverse.reanalyze",
+            "reverse.cancel_analysis",
+            "analysis.cancel",
+            "search.cancel",
             "reverse.open_and_analyze",
             "reverse.open_file",
             "reverse.tab.functions",

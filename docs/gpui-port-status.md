@@ -50,6 +50,16 @@ Function Graph draws straight vector connector lines with arrowheads between cli
 
 File dialogs (open project, create, import, open binary, export, and pickers) run on a background thread (`begin_dialog`) so the native dialog never re-enters the GPUI frame loop.
 
+## Non-blocking Background Threading (`gpui_jobs`)
+
+All heavy operations run on dedicated OS worker threads (`std::thread::Builder` + `std::sync::mpsc` + `Arc<AtomicBool>` cancellation) with zero-copy `Arc<Program>` sharing and non-blocking `Shell::poll_background` polling (50 ms while active, 120 ms when idle) calling `cx.notify()`:
+
+- **Auto Analysis (`ghidrust-gpui-analysis`)**: Clones `Program` on the worker thread so Listing, Sections, Defend, Debug, and Agent stay 100% responsive while analyzing; streams per-analyzer `StageStarted` / `StageFinished` progress, elapsed seconds, and live discovered counts (`fn` / `str` / `xref`); supports cooperative **Cancel** (`reverse.cancel_analysis` / `analysis.cancel`), guards against duplicate overlapping runs, and precomputes `ReverseCacheBundle`, `PaneCacheBundle`, initial Stage-1 decompilation, and project save off-thread before handing results back.
+- **Binary Loading & Project Import (`ghidrust-gpui-loader`)**: Offloads `load_path`, project file load, and `import_file` with a non-blocking **`Loading…`** card/header and **`Cancel`** button; `Open & Analyze` smoothly chains directly into background Auto Analysis once loaded.
+- **Decompilation (`ghidrust-gpui-decomp`)**: Instant `decompiled_cache` hit on UI thread (0 ms); cache misses and `Full C` / `Quick` / `GPU` / `Re-decompile` run off-thread with monotonic `program_gen` + `decomp_gen` guards so rapid function switching cleanly supersedes stale responses while showing a **`Decompiling…`** badge.
+- **Pane / Reverse Caches & Heavy Searches (`ghidrust-gpui-cache`, `ghidrust-gpui-search`)**: Single-pass `compute_reverse_cache_bundle`, Entropy/Relocations/Strings/Data pane scans, and whole-binary searches (`memory`, `text`, `strings`, `crypto_constants`, `recovered_strings`, `crypto_caps`, `addr_tables`, `checksum`, `il2cpp_stubs`, `direct_refs`) run off-thread with live **`Scanning…`** indicators and **`Cancel`**.
+- **Defend & Debug Refresh (`ghidrust-network`, `ghidrust-gpui-dbg-*`)**: `NetworkState::refresh_defend_async` collects OS interfaces (`GetAdaptersAddresses`) + host sockets + process names together on the network worker thread with a **`Refreshing…`** indicator and non-blocking row selection (`select_connection_fast`); debugger process list refresh and `wait_stop` run on dedicated background worker threads.
+
 ## Remaining limitations
 
 - Curved spline routing for graph edges is not implemented; straight vector connector lines with arrowheads plus the edge list are rendered instead.

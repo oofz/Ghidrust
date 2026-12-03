@@ -15,6 +15,7 @@ mod events;
 mod gpui_actions;
 mod gpui_click;
 mod gpui_icons;
+mod gpui_jobs;
 mod gpui_layout;
 mod gpui_panes;
 mod graphs;

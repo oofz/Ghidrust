@@ -261,7 +261,14 @@ fn show_lines(
     if gpui_click::no_program(st) {
         return;
     }
-    let rows = lines(st.program.as_ref().unwrap());
+    if st.arm_os && matches!(tool, "entropy" | "relocations" | "strings" | "data") {
+        // Live GPUI shell populates Entropy / Relocations / Defined Strings / Defined Data
+        // via its background CacheJobHandle so clicking the menu item never stalls the UI.
+        gpui_click::show_tool(st, tool);
+        gpui_click::say(st, format!("{title}: scanning…"));
+        return;
+    }
+    let rows = lines(st.program.as_deref().unwrap());
     let n = rows.iter().filter(|row| matches!(row, PaneLine::Jump { .. })).count();
     st.hits = rows.iter().map(line_text).collect();
     gpui_click::show_tool(st, tool);
@@ -509,10 +516,8 @@ pub(crate) fn section_nav_rows(prog: &Program, filter: &str) -> Vec<SectionNavRo
     rows
 }
 
-pub(crate) fn program_reverse_stats(prog: &Program) -> ProgramReverseStats {
+pub(crate) fn quick_reverse_stats(prog: &Program, string_count: usize) -> ProgramReverseStats {
     let function_count = prog.analysis.functions.len();
-    let string_count =
-        scan_ascii_strings(prog, 4).len() + scan_utf16le_strings(prog, 4).len();
     let (imports, _) = imports_exports(prog);
     let import_count = imports.len();
     let xref_count = prog.analysis.references.len();
@@ -531,6 +536,66 @@ pub(crate) fn program_reverse_stats(prog: &Program) -> ProgramReverseStats {
         total_bytes,
         arch_chip: program_arch_chip(prog),
     }
+}
+
+/// Single-pass computation of Reverse stats, Strings navigator rows, Imports navigator rows,
+/// and Overview lines (scans ASCII + UTF-16LE strings once instead of multiple times).
+pub(crate) fn compute_reverse_cache_bundle(
+    prog: &Program,
+) -> (
+    ProgramReverseStats,
+    Vec<StringNavRow>,
+    Vec<ImportNavRow>,
+    Vec<String>,
+) {
+    let ascii = scan_ascii_strings(prog, 4);
+    let ascii_count = ascii.len();
+    let utf16 = scan_utf16le_strings(prog, 4);
+    let total_strings = ascii_count + utf16.len();
+
+    let mut seen = HashSet::new();
+    let mut string_rows = Vec::new();
+    for s in ascii.into_iter().chain(utf16.into_iter()) {
+        if !seen.insert(s.va) {
+            continue;
+        }
+        let value: String = s.value.chars().take(72).collect();
+        string_rows.push(StringNavRow {
+            va: s.va,
+            encoding: s.encoding,
+            value,
+        });
+    }
+    string_rows.sort_by_key(|r| r.va);
+    string_rows.truncate(200);
+
+    let (imports_all, _) = imports_exports(prog);
+    let import_count = imports_all.len();
+    let import_rows = import_nav_rows(prog, "");
+
+    let section_count = prog.blocks.len().max(prog.sections.len());
+    let total_bytes: u64 = if !prog.file_bytes.is_empty() {
+        prog.file_bytes.len() as u64
+    } else {
+        prog.blocks.iter().map(|b| b.size).sum()
+    };
+    let stats = ProgramReverseStats {
+        function_count: prog.analysis.functions.len(),
+        string_count: total_strings,
+        import_count,
+        xref_count: prog.analysis.references.len(),
+        section_count,
+        total_bytes,
+        arch_chip: program_arch_chip(prog),
+    };
+    let overview = gpui_click::overview_lines_with_strings(prog, ascii_count);
+    (stats, string_rows, import_rows, overview)
+}
+
+pub(crate) fn program_reverse_stats(prog: &Program) -> ProgramReverseStats {
+    let string_count =
+        scan_ascii_strings(prog, 4).len() + scan_utf16le_strings(prog, 4).len();
+    quick_reverse_stats(prog, string_count)
 }
 
 pub(crate) fn decompile_with_engine(
@@ -944,7 +1009,7 @@ fn delete_equate_id(st: &mut ClickState, rest: &str) {
 }
 
 fn delete_equate_at(st: &mut ClickState, va: u64, op: u8) {
-    st.program.as_mut().unwrap().edits.set_equate(va, op, "", 0);
+    st.program_mut().unwrap().edits.set_equate(va, op, "", 0);
     gpui_click::say(st, format!("Cleared equate @ {va:#x} op {op}"));
 }
 
@@ -961,7 +1026,7 @@ fn comments_del(st: &mut ClickState) {
         .copied()
         .find(|kind| st.line.trim().eq_ignore_ascii_case(kind.label()))
         .unwrap_or(CommentKind::Eol);
-    st.program.as_mut().unwrap().edits.set_comment(va, kind, "");
+    st.program_mut().unwrap().edits.set_comment(va, kind, "");
     gpui_click::say(st, format!("Cleared {} comment at {va:#x}", kind.label()));
 }
 
@@ -979,7 +1044,7 @@ fn delete_comment_id(st: &mut ClickState, rest: &str) {
         gpui_click::say(st, "comment kind");
         return;
     };
-    st.program.as_mut().unwrap().edits.set_comment(va, kind, "");
+    st.program_mut().unwrap().edits.set_comment(va, kind, "");
     gpui_click::say(st, format!("Cleared {} comment at {va:#x}", kind.label()));
 }
 
@@ -1047,16 +1112,15 @@ fn tags_add(st: &mut ClickState, require_cursor: bool) {
     }
     if require_cursor {
         let entry = entry.unwrap();
-        st.program.as_mut().unwrap().edits.add_function_tag(entry, &tag);
+        st.program_mut().unwrap().edits.add_function_tag(entry, &tag);
         gpui_click::say(st, format!("Tag '{tag}' added to fn @ {entry:#x}"));
         return;
     }
     if let Some(entry) = entry {
-        st.program.as_mut().unwrap().edits.add_function_tag(entry, &tag);
+        st.program_mut().unwrap().edits.add_function_tag(entry, &tag);
         gpui_click::say(st, format!("Tag '{tag}' added to fn @ {entry:#x}"));
     } else {
-        st.program
-            .as_mut()
+        st.program_mut()
             .unwrap()
             .edits
             .all_function_tags
@@ -1078,10 +1142,9 @@ fn tags_remove_line(st: &mut ClickState) {
         gpui_click::say(st, "empty tag");
         return;
     }
-    let entry = decompile_entry_for_va(st.program.as_ref().unwrap(), va);
+    let entry = decompile_entry_for_va(st.program.as_deref().unwrap(), va);
     let removed = st
-        .program
-        .as_mut()
+        .program_mut()
         .unwrap()
         .edits
         .remove_function_tag(entry, &tag);
@@ -1101,7 +1164,7 @@ fn tags_delete_line(st: &mut ClickState) {
         gpui_click::say(st, "empty tag");
         return;
     }
-    let n = st.program.as_mut().unwrap().edits.delete_tag_everywhere(&tag);
+    let n = st.program_mut().unwrap().edits.delete_tag_everywhere(&tag);
     gpui_click::say(st, format!("Tag '{tag}' deleted from {n} function(s)"));
 }
 
@@ -1117,10 +1180,10 @@ fn tag_remove_index(st: &mut ClickState, rest: &str) {
         gpui_click::say(st, "empty tag");
         return;
     };
-    let entry = decompile_entry_for_va(st.program.as_ref().unwrap(), va);
+    let entry = decompile_entry_for_va(st.program.as_deref().unwrap(), va);
     let Some(tag) = st
         .program
-        .as_ref()
+        .as_deref()
         .unwrap()
         .edits
         .function_tags_for(entry)
@@ -1130,8 +1193,7 @@ fn tag_remove_index(st: &mut ClickState, rest: &str) {
         gpui_click::say(st, "empty tag");
         return;
     };
-    st.program
-        .as_mut()
+    st.program_mut()
         .unwrap()
         .edits
         .remove_function_tag(entry, &tag);
@@ -1148,7 +1210,7 @@ fn tag_delete_index(st: &mut ClickState, rest: &str) {
     };
     let Some(tag) = st
         .program
-        .as_ref()
+        .as_deref()
         .unwrap()
         .edits
         .all_tag_counts()
@@ -1158,7 +1220,7 @@ fn tag_delete_index(st: &mut ClickState, rest: &str) {
         gpui_click::say(st, "empty tag");
         return;
     };
-    let n = st.program.as_mut().unwrap().edits.delete_tag_everywhere(&tag);
+    let n = st.program_mut().unwrap().edits.delete_tag_everywhere(&tag);
     gpui_click::say(st, format!("Tag '{tag}' deleted from {n} function(s)"));
 }
 
@@ -1176,7 +1238,7 @@ fn tag_use_index(st: &mut ClickState, rest: &str) {
     };
     let Some(tag) = st
         .program
-        .as_ref()
+        .as_deref()
         .unwrap()
         .edits
         .all_tag_counts()
@@ -1186,8 +1248,8 @@ fn tag_use_index(st: &mut ClickState, rest: &str) {
         gpui_click::say(st, "empty tag");
         return;
     };
-    let entry = decompile_entry_for_va(st.program.as_ref().unwrap(), va);
-    st.program.as_mut().unwrap().edits.add_function_tag(entry, &tag);
+    let entry = decompile_entry_for_va(st.program.as_deref().unwrap(), va);
+    st.program_mut().unwrap().edits.add_function_tag(entry, &tag);
     gpui_click::say(st, format!("Tag '{tag}' added to fn @ {entry:#x}"));
 }
 
@@ -1356,7 +1418,7 @@ fn reg_set(st: &mut ClickState) {
         return;
     }
     let name = name.to_string();
-    st.program.as_mut().unwrap().edits.set_register(&name, &value);
+    st.program_mut().unwrap().edits.set_register(&name, &value);
     gpui_click::say(st, format!("register {name} = {value}"));
 }
 
@@ -1375,8 +1437,7 @@ fn reg_clear(st: &mut ClickState) {
         return;
     }
     let removed = st
-        .program
-        .as_mut()
+        .program_mut()
         .unwrap()
         .edits
         .register_values
@@ -1563,7 +1624,7 @@ fn rename_at(st: &mut ClickState) {
         gpui_click::say(st, "empty name");
         return;
     }
-    let prog = st.program.as_mut().unwrap();
+    let prog = st.program_mut().unwrap();
     if let Some(func) = prog.function_at_mut(va) {
         func.name = name.clone();
     } else if let Some(symbol) = prog.analysis.symbols.iter_mut().find(|symbol| symbol.va == va) {
@@ -1590,8 +1651,8 @@ fn edit_signature(st: &mut ClickState) {
         gpui_click::say(st, "signature is empty");
         return;
     }
-    let entry = decompile_entry_for_va(st.program.as_ref().unwrap(), va);
-    let prog = st.program.as_mut().unwrap();
+    let entry = decompile_entry_for_va(st.program.as_deref().unwrap(), va);
+    let prog = st.program_mut().unwrap();
     let mut sig = prog
         .edits
         .function_signature(entry)
