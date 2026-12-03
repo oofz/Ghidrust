@@ -1,6 +1,6 @@
 //! Paths that must never get an app-block or quarantine offer.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Clone, Default)]
 pub struct Allowlist {
@@ -48,13 +48,13 @@ pub fn is_builtin_allowlisted(path: &str) -> bool {
     if n.contains("\\windows\\system32\\") || n.contains("\\windows\\syswow64\\") {
         return true;
     }
-    let name = PathBuf::from(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let name = n
+        .trim_end_matches('\\')
+        .rsplit('\\')
+        .next()
+        .unwrap_or("");
     matches!(
-        name.as_str(),
+        name,
         "ghidrust.exe" | "ghidrust-gui.exe" | "ghidrust-netd.exe" | "ghidrust" | "ghidrust-gui"
     )
 }

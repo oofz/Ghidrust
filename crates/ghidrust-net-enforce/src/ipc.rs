@@ -114,7 +114,9 @@ fn win_serve_n(
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE, LocalFree,
     };
-    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, PIPE_ACCESS_DUPLEX};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FlushFileBuffers, ReadFile, WriteFile, PIPE_ACCESS_DUPLEX,
+    };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
         PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
@@ -185,6 +187,7 @@ fn win_serve_n(
                     std::ptr::null_mut(),
                 )
             };
+            let _ = unsafe { FlushFileBuffers(h) };
         }
         unsafe {
             DisconnectNamedPipe(h);
@@ -235,10 +238,11 @@ fn win_send(name: &str, body: &str) -> Result<String, String> {
                 )
             };
             if w == 0 {
+                let err = unsafe { GetLastError() };
                 unsafe {
                     CloseHandle(h);
                 }
-                return Err(format!("WriteFile {}", unsafe { GetLastError() }));
+                return Err(format!("WriteFile {err}"));
             }
             let mut buf = [0u8; 8192];
             let mut nr = 0u32;
@@ -251,11 +255,12 @@ fn win_send(name: &str, body: &str) -> Result<String, String> {
                     std::ptr::null_mut(),
                 )
             };
+            let err = if r == 0 { unsafe { GetLastError() } } else { 0 };
             unsafe {
                 CloseHandle(h);
             }
             if r == 0 {
-                return Err(format!("ReadFile {}", unsafe { GetLastError() }));
+                return Err(format!("ReadFile {err}"));
             }
             return Ok(String::from_utf8_lossy(&buf[..nr as usize]).into_owned());
         }
@@ -267,10 +272,14 @@ fn win_send(name: &str, body: &str) -> Result<String, String> {
 
 #[cfg(unix)]
 fn unix_path(name: &str) -> std::path::PathBuf {
-    if name.starts_with('/') || name.starts_with('\\') {
-        std::path::PathBuf::from(name.replace('\\', "/"))
+    if name.starts_with('/') {
+        std::path::PathBuf::from(name)
     } else {
-        std::env::temp_dir().join(name.replace(['\\', ':'], "_"))
+        let trimmed = name
+            .strip_prefix(r"\\.\pipe\")
+            .unwrap_or(name)
+            .trim_start_matches(['\\', '/']);
+        std::env::temp_dir().join(trimmed.replace(['\\', '/', ':'], "_"))
     }
 }
 
@@ -305,6 +314,8 @@ fn unix_serve_n(
         }
         served += 1;
     }
+    drop(listener);
+    let _ = std::fs::remove_file(&p);
     Ok(())
 }
 

@@ -721,8 +721,14 @@ mod tests {
         std::env::set_var("GHIDRUST_IPS_LIVE", "1");
         let r = live_engine_available();
         std::env::remove_var("GHIDRUST_IPS_LIVE");
+        #[cfg(windows)]
         if let Err(e) = r {
             assert_eq!(e.code, "privilege_required", "{e}");
+        }
+        #[cfg(not(windows))]
+        {
+            let e = r.expect_err("non-Windows live_engine_available must not fake success");
+            assert_eq!(e.code, "unsupported", "{e}");
         }
     }
 
