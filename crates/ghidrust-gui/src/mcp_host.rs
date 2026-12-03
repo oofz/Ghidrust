@@ -145,12 +145,187 @@ pub fn cli_args_for_tool(tool: &str, args: &Value) -> Option<Vec<String>> {
         "decompile" => {
             let p = path?;
             let mut v = vec!["decompile".into(), p.into()];
-            if let Some(a) = addr {
-                v.push("--addr".into());
+            if let Some(a) = args
+                .get("va")
+                .or_else(|| args.get("addr"))
+                .or_else(|| args.get("address"))
+                .and_then(|x| x.as_str())
+            {
+                v.push("--va".into());
                 v.push(a.into());
+            }
+            if let Some(c) = args.get("count").and_then(|x| x.as_u64()) {
+                v.push("--count".into());
+                v.push(c.to_string());
+            }
+            if let Some(eng) = args
+                .get("engine")
+                .or_else(|| args.get("stage"))
+                .and_then(|x| x.as_str())
+            {
+                v.push("--engine".into());
+                v.push(eng.into());
+            }
+            if args.get("all").and_then(|x| x.as_bool()) == Some(true) {
+                v.push("--all".into());
+            }
+            if let Some(out) = args
+                .get("out_path")
+                .or_else(|| args.get("out"))
+                .and_then(|x| x.as_str())
+            {
+                v.push("--out".into());
+                v.push(out.into());
             }
             if args.get("follow_stub").and_then(|x| x.as_bool()) == Some(true) {
                 v.push("--follow-stub".into());
+            }
+            push_json(&mut v);
+            Some(v)
+        }
+        "gpu_decompile" => {
+            let p = path?;
+            let mut v = vec!["gpu-decompile".into(), p.into()];
+            if let Some(a) = args
+                .get("va")
+                .or_else(|| args.get("addr"))
+                .and_then(|x| x.as_str())
+            {
+                v.push("--va".into());
+                v.push(a.into());
+            }
+            if args.get("all").and_then(|x| x.as_bool()) == Some(true) {
+                v.push("--all".into());
+            }
+            if let Some(mb) = args.get("max_bytes").and_then(|x| x.as_u64()) {
+                v.push("--max-bytes".into());
+                v.push(mb.to_string());
+            }
+            if let Some(mf) = args.get("max_functions").and_then(|x| x.as_u64()) {
+                v.push("--max-functions".into());
+                v.push(mf.to_string());
+            }
+            if let Some(out) = args
+                .get("out_path")
+                .or_else(|| args.get("out"))
+                .and_then(|x| x.as_str())
+            {
+                v.push("--out".into());
+                v.push(out.into());
+            }
+            push_json(&mut v);
+            Some(v)
+        }
+        "gpu_info" => Some(vec!["gpu-info".into(), "--json".into()]),
+        "binary_info" => {
+            let p = path?;
+            Some(vec!["info".into(), p.into(), "--json".into()])
+        }
+        "list_sections" => {
+            let p = path?;
+            Some(vec!["sections".into(), p.into(), "--json".into()])
+        }
+        "list_functions" => {
+            let p = path?;
+            let mut v = vec!["functions".into(), p.into()];
+            if let Some(f) = args.get("filter").and_then(|x| x.as_str()) {
+                v.push("--filter".into());
+                v.push(f.into());
+            }
+            if let Some(l) = args.get("limit").and_then(|x| x.as_u64()) {
+                v.push("--limit".into());
+                v.push(l.to_string());
+            }
+            push_json(&mut v);
+            Some(v)
+        }
+        "list_symbols" => {
+            let p = path?;
+            let mut v = vec!["symbols".into(), p.into()];
+            if let Some(f) = args.get("filter").and_then(|x| x.as_str()) {
+                v.push("--filter".into());
+                v.push(f.into());
+            }
+            if let Some(l) = args.get("limit").and_then(|x| x.as_u64()) {
+                v.push("--limit".into());
+                v.push(l.to_string());
+            }
+            push_json(&mut v);
+            Some(v)
+        }
+        "list_exports" => {
+            let p = path?;
+            let mut v = vec!["exports".into(), p.into()];
+            if let Some(f) = args.get("filter").and_then(|x| x.as_str()) {
+                v.push("--filter".into());
+                v.push(f.into());
+            }
+            push_json(&mut v);
+            Some(v)
+        }
+        "binary_entropy" => {
+            let p = path?;
+            let mut v = vec!["entropy".into(), p.into()];
+            if let Some(w) = args.get("window").and_then(|x| x.as_u64()) {
+                v.push("--window".into());
+                v.push(w.to_string());
+            }
+            push_json(&mut v);
+            Some(v)
+        }
+        "list_relocations" => {
+            let p = path?;
+            let mut v = vec!["relocations".into(), p.into()];
+            if let Some(l) = args.get("limit").and_then(|x| x.as_u64()) {
+                v.push("--limit".into());
+                v.push(l.to_string());
+            }
+            push_json(&mut v);
+            Some(v)
+        }
+        "function_cfg" => {
+            let p = path?;
+            let mut v = vec!["cfg".into(), p.into()];
+            if let Some(a) = args
+                .get("va")
+                .or_else(|| args.get("addr"))
+                .and_then(|x| x.as_str())
+            {
+                v.push("--va".into());
+                v.push(a.into());
+            }
+            if let Some(c) = args.get("count").and_then(|x| x.as_u64()) {
+                v.push("--count".into());
+                v.push(c.to_string());
+            }
+            push_json(&mut v);
+            Some(v)
+        }
+        "search_memory" => {
+            let p = path?;
+            let mut v = vec!["search".into(), p.into()];
+            if let Some(m) = args.get("mode").and_then(|x| x.as_str()) {
+                v.push("--mode".into());
+                v.push(m.into());
+            }
+            if let Some(h) = args.get("hex").and_then(|x| x.as_str()) {
+                v.push("--hex".into());
+                v.push(h.into());
+            }
+            if let Some(t) = args
+                .get("text")
+                .or_else(|| args.get("query"))
+                .and_then(|x| x.as_str())
+            {
+                v.push("--text".into());
+                v.push(t.into());
+            }
+            if args.get("case_sensitive").and_then(|x| x.as_bool()) == Some(true) {
+                v.push("--case-sensitive".into());
+            }
+            if let Some(l) = args.get("limit").and_then(|x| x.as_u64()) {
+                v.push("--limit".into());
+                v.push(l.to_string());
             }
             push_json(&mut v);
             Some(v)
@@ -776,5 +951,78 @@ mod tests {
         .unwrap();
         assert!(!args.iter().any(|a| a.contains("skip-stubs")));
         assert!(!args.iter().any(|a| a.contains("classify")));
+    }
+
+    #[test]
+    fn cli_mapping_gpu_and_re_parity_tools() {
+        // gpu_info
+        let info = cli_args_for_tool("gpu_info", &json!({})).unwrap();
+        assert_eq!(info, vec!["gpu-info", "--json"]);
+
+        // gpu_decompile single VA + out_path
+        let gpu_single = cli_args_for_tool(
+            "gpu_decompile",
+            &json!({
+                "path": "x.pe",
+                "va": "0x140001000",
+                "out_path": "/tmp/out.gdecomp"
+            }),
+        )
+        .unwrap();
+        assert_eq!(gpu_single[0], "gpu-decompile");
+        assert!(gpu_single.contains(&"--va".to_string()));
+        assert!(gpu_single.contains(&"0x140001000".to_string()));
+        assert!(gpu_single.contains(&"--out".to_string()));
+        assert!(gpu_single.contains(&"/tmp/out.gdecomp".to_string()));
+        assert!(gpu_single.contains(&"--json".to_string()));
+
+        // gpu_decompile batch all
+        let gpu_batch = cli_args_for_tool(
+            "gpu_decompile",
+            &json!({ "path": "x.pe", "all": true, "max_functions": 16 }),
+        )
+        .unwrap();
+        assert_eq!(gpu_batch[0], "gpu-decompile");
+        assert!(gpu_batch.contains(&"--all".to_string()));
+        assert!(gpu_batch.contains(&"--max-functions".to_string()));
+        assert!(gpu_batch.contains(&"16".to_string()));
+
+        // decompile with engine: "gpu"
+        let decomp_gpu = cli_args_for_tool(
+            "decompile",
+            &json!({ "path": "x.pe", "addr": "0x140001000", "engine": "gpu" }),
+        )
+        .unwrap();
+        assert_eq!(decomp_gpu[0], "decompile");
+        assert!(decomp_gpu.contains(&"--engine".to_string()));
+        assert!(decomp_gpu.contains(&"gpu".to_string()));
+
+        // RE parity mappings
+        assert_eq!(
+            cli_args_for_tool("binary_info", &json!({ "path": "x.pe" })).unwrap(),
+            vec!["info", "x.pe", "--json"]
+        );
+        assert_eq!(
+            cli_args_for_tool("list_sections", &json!({ "path": "x.pe" })).unwrap(),
+            vec!["sections", "x.pe", "--json"]
+        );
+        let cfg = cli_args_for_tool(
+            "function_cfg",
+            &json!({ "path": "x.pe", "va": "0x140001000", "count": 64 }),
+        )
+        .unwrap();
+        assert_eq!(cfg[0], "cfg");
+        assert!(cfg.contains(&"--va".to_string()));
+        assert!(cfg.contains(&"--count".to_string()));
+
+        let search = cli_args_for_tool(
+            "search_memory",
+            &json!({ "path": "x.pe", "mode": "hex", "hex": "48 89", "limit": 10 }),
+        )
+        .unwrap();
+        assert_eq!(search[0], "search");
+        assert!(search.contains(&"--hex".to_string()));
+        assert!(search.contains(&"48 89".to_string()));
+        assert!(search.contains(&"--limit".to_string()));
     }
 }

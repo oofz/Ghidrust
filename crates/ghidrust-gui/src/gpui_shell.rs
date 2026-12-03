@@ -175,9 +175,12 @@ struct Shell {
     analysis_job: Option<crate::gpui_jobs::AnalysisJobHandle>,
     load_job: Option<crate::gpui_jobs::LoadJobHandle>,
     decomp_job: Option<crate::gpui_jobs::DecompJobHandle>,
+    gpu_batch_job: Option<crate::gpui_jobs::GpuBatchJobHandle>,
     cache_job: Option<crate::gpui_jobs::CacheJobHandle>,
     search_job: Option<crate::gpui_jobs::SearchJobHandle>,
     debug_job: Option<crate::gpui_jobs::DebugJobHandle>,
+    gpu_backend: Option<ghidrust_decomp::GpuBackendInfo>,
+    gpu_batch_report: Option<ghidrust_decomp::GpuDecompileBatchReport>,
     analysis_done_banner: Option<String>,
     gear_open: bool,
     decrypt: DecryptPaneState,
@@ -334,9 +337,12 @@ impl Shell {
             analysis_job: None,
             load_job: None,
             decomp_job: None,
+            gpu_batch_job: None,
             cache_job: None,
             search_job: None,
             debug_job: None,
+            gpu_backend: None,
+            gpu_batch_report: None,
             analysis_done_banner: None,
             gear_open: false,
             decrypt: DecryptPaneState::default(),
@@ -649,6 +655,7 @@ impl Shell {
         self.analysis_job.is_some()
             || self.load_job.is_some()
             || self.decomp_job.is_some()
+            || self.gpu_batch_job.is_some()
             || self.cache_job.is_some()
             || self.search_job.is_some()
             || self.debug_job.is_some()
@@ -682,6 +689,9 @@ impl Shell {
         if self.poll_decomp_job() {
             dirty = true;
         }
+        if self.poll_gpu_batch_job() {
+            dirty = true;
+        }
         if self.poll_cache_job() {
             dirty = true;
         }
@@ -698,6 +708,7 @@ impl Shell {
         if self.analysis_job.is_some()
             || self.load_job.is_some()
             || self.decomp_job.is_some()
+            || self.gpu_batch_job.is_some()
             || self.cache_job.is_some()
             || self.search_job.is_some()
         {
@@ -716,11 +727,15 @@ impl Shell {
         if let Some(job) = self.load_job.take() {
             job.request_cancel();
         }
+        if let Some(mut job) = self.gpu_batch_job.take() {
+            job.request_cancel();
+        }
         if let Some(job) = self.search_job.take() {
             job.request_cancel();
         }
         self.decomp_job = None;
         self.cache_job = None;
+        self.gpu_batch_report = None;
     }
 
     fn next_id(&mut self) -> u64 {
@@ -829,6 +844,25 @@ impl Shell {
             decompiled_cache: std::mem::take(&mut self.decompiled_cache),
             left_tab: self.left_tab.clone(),
             nav_filter: std::mem::take(&mut self.nav_filter),
+            gpu_backend: self.gpu_backend.clone(),
+            gpu_batch_active: self.gpu_batch_job.is_some(),
+            gpu_batch_done: self
+                .gpu_batch_job
+                .as_ref()
+                .map(|j| j.snapshot.completed_functions)
+                .unwrap_or(0),
+            gpu_batch_total: self
+                .gpu_batch_job
+                .as_ref()
+                .map(|j| j.snapshot.total_functions)
+                .unwrap_or(0),
+            gpu_batch_cancelling: self
+                .gpu_batch_job
+                .as_ref()
+                .map(|j| j.snapshot.cancelling)
+                .unwrap_or(false),
+            gpu_batch_report: self.gpu_batch_report.take(),
+            gpu_export_path: None,
             pending_jobs: Vec::new(),
         }
     }
@@ -889,6 +923,10 @@ impl Shell {
         self.decomp_engine = st.decomp_engine;
         self.decomp_record = st.decomp_record;
         self.decompiled_cache = st.decompiled_cache;
+        if st.gpu_backend.is_some() {
+            self.gpu_backend = st.gpu_backend;
+        }
+        self.gpu_batch_report = st.gpu_batch_report;
         if !st.left_tab.is_empty() {
             self.left_tab = st.left_tab;
         }
@@ -1024,6 +1062,18 @@ impl Shell {
                 }
                 PendingJobRequest::Decompile { va, engine, force } => {
                     self.request_decompile(va, engine, force);
+                }
+                PendingJobRequest::StartGpuBatch {
+                    max_bytes,
+                    max_functions,
+                } => {
+                    self.start_gpu_batch_job(max_bytes, max_functions);
+                }
+                PendingJobRequest::CancelGpuBatch => {
+                    if let Some(job) = self.gpu_batch_job.as_mut() {
+                        job.request_cancel();
+                        self.note("Cancelling GPU batch decompile…");
+                    }
                 }
                 PendingJobRequest::RunSearch { kind } => {
                     self.start_search_job(kind);
@@ -1616,9 +1666,12 @@ impl Shell {
                             // Stale out-of-order response from an earlier function click or program.
                             return true;
                         }
-                        let badge = record.engine.badge_label();
+                        let badge = record.badge_label();
                         let name = record.fn_name.clone();
                         let entry = record.entry_va;
+                        if let Some(info) = &record.gpu_backend {
+                            self.gpu_backend = Some(info.clone());
+                        }
                         self.decomp = Some(record.pseudo_c.clone());
                         self.decompiled_cache.insert(entry, record.clone());
                         self.decomp_record = Some(record);
@@ -1647,6 +1700,179 @@ impl Shell {
                 true
             }
         }
+    }
+
+    pub(super) fn ensure_gpu_backend(&mut self) -> ghidrust_decomp::GpuBackendInfo {
+        if let Some(info) = &self.gpu_backend {
+            return info.clone();
+        }
+        let info = ghidrust_decomp::probe_gpu_backend();
+        self.gpu_backend = Some(info.clone());
+        info
+    }
+
+    pub(super) fn export_gpu_gdecomp(&mut self) {
+        if self.program.is_none() {
+            self.note("No program open");
+            return;
+        }
+        let default_name = self
+            .program
+            .as_ref()
+            .map(|p| format!("{}.gdecomp", p.name))
+            .unwrap_or_else(|| "ghidrust.gdecomp".into());
+        self.begin_dialog("gpu.export", false, move || {
+            rfd::FileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("Ghidrust GPU Decompile", &["gdecomp", "c", "txt"])
+                .save_file()
+                .into_iter()
+                .collect()
+        });
+    }
+
+    fn start_gpu_batch_job(&mut self, max_bytes: usize, max_functions: Option<usize>) {
+        if self.gpu_batch_job.is_some() {
+            self.note("GPU batch decompile already running — click Cancel to stop");
+            return;
+        }
+        let Some(prog) = self.program.as_ref().map(Arc::clone) else {
+            self.note("No program open");
+            return;
+        };
+        let job_id = self.next_id();
+        match crate::gpui_jobs::GpuBatchJobHandle::spawn(
+            job_id,
+            self.program_gen,
+            prog,
+            max_bytes,
+            max_functions,
+        ) {
+            Ok(handle) => {
+                let total = handle.snapshot.total_functions;
+                let file = handle.snapshot.binary_name.clone();
+                self.gpu_batch_job = Some(handle);
+                self.note(format!(
+                    "GPU Batch decompiling {file} ({total} function(s)) in background…"
+                ));
+            }
+            Err(e) => self.note(format!("error: {e}")),
+        }
+    }
+
+    fn poll_gpu_batch_job(&mut self) -> bool {
+        let msgs = {
+            let Some(job) = self.gpu_batch_job.as_mut() else {
+                return false;
+            };
+            job.drain()
+        };
+        if msgs.is_empty() {
+            return false;
+        }
+        let active_entry = self.program.as_deref().and_then(|prog| {
+            self.listing_va
+                .or(prog.entry)
+                .map(|va| crate::menu_actions::decompile_entry_for_va(prog, va))
+        });
+        for msg in msgs {
+            match msg {
+                crate::gpui_jobs::GpuBatchMsg::Started { backend, .. } => {
+                    self.gpu_backend = Some(backend);
+                }
+                crate::gpui_jobs::GpuBatchMsg::FunctionDone {
+                    program_gen,
+                    record,
+                    ..
+                } => {
+                    if program_gen != self.program_gen {
+                        continue;
+                    }
+                    let entry = record.entry_va;
+                    self.decompiled_cache.insert(entry, record.clone());
+                    if active_entry == Some(entry) || self.decomp_record.is_none() {
+                        self.decomp_engine = crate::gpui_panes::DecompEngine::Gpu;
+                        self.decomp = Some(record.pseudo_c.clone());
+                        self.decomp_record = Some(record);
+                    }
+                }
+                crate::gpui_jobs::GpuBatchMsg::Finished {
+                    job_id,
+                    program_gen,
+                    report,
+                    records,
+                    ..
+                } => {
+                    let matches = self
+                        .gpu_batch_job
+                        .as_ref()
+                        .map(|j| j.snapshot.job_id == job_id)
+                        .unwrap_or(false);
+                    if matches {
+                        self.gpu_batch_job = None;
+                    }
+                    if program_gen != self.program_gen {
+                        continue;
+                    }
+                    let backend = ghidrust_decomp::GpuBackendInfo {
+                        mode: report.backend_mode,
+                        backend: report.backend.clone(),
+                        adapter: report.adapter.clone(),
+                        api: report.api.clone(),
+                        hardware_gpu: report.hardware_gpu,
+                        summary: if report.hardware_gpu {
+                            format!("Detected device: {} ({})", report.adapter, report.api)
+                        } else {
+                            "CPU fallback — no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU".into()
+                        },
+                        fallback_reason: report.fallback_reason.clone(),
+                    };
+                    self.gpu_backend = Some(backend);
+                    for rec in records {
+                        let entry = rec.entry_va;
+                        if active_entry == Some(entry) || self.decomp_record.is_none() {
+                            self.decomp_engine = crate::gpui_panes::DecompEngine::Gpu;
+                            self.decomp = Some(rec.pseudo_c.clone());
+                            self.decomp_record = Some(rec.clone());
+                        }
+                        self.decompiled_cache.insert(entry, rec);
+                    }
+                    let done = report.functions_decompiled;
+                    let total = report.total_functions;
+                    let ms = report.elapsed_ms;
+                    let fps = report.functions_per_sec;
+                    let cancelled = report.cancelled;
+                    self.gpu_batch_report = Some(report);
+                    if cancelled {
+                        self.note(format!(
+                            "GPU Batch cancelled after {done}/{total} function(s) ({ms:.1} ms)"
+                        ));
+                    } else {
+                        self.note(format!(
+                            "GPU Batch complete: {done}/{total} function(s) in {ms:.1} ms ({fps:.1} fn/s)"
+                        ));
+                    }
+                }
+                crate::gpui_jobs::GpuBatchMsg::Error {
+                    job_id,
+                    program_gen,
+                    error,
+                } => {
+                    let matches = self
+                        .gpu_batch_job
+                        .as_ref()
+                        .map(|j| j.snapshot.job_id == job_id)
+                        .unwrap_or(false);
+                    if matches {
+                        self.gpu_batch_job = None;
+                    }
+                    if program_gen == self.program_gen {
+                        self.note(format!("GPU Batch error: {error}"));
+                    }
+                }
+            }
+        }
+        true
     }
 
     fn poll_cache_job(&mut self) -> bool {
@@ -4384,7 +4610,7 @@ impl Shell {
                 self.fill_extra_dialog(dialog, &mut rows, ink, cx);
             }
         }
-        dialog_card(dialog_name(dialog), rows, actions, ink)
+        dialog_card(dialog_title(dialog), rows, actions, ink)
     }
 
     fn status_text(&self) -> String {
@@ -4402,6 +4628,13 @@ impl Shell {
                 "{} · {prefix} · {label} · {:.0}%",
                 self.workspace.label(),
                 frac * 100.0
+            );
+        }
+        if let Some(batch) = &self.gpu_batch_job {
+            return format!(
+                "{} · {}",
+                self.workspace.label(),
+                batch.snapshot.progress_label()
             );
         }
         if let Some(decomp) = &self.decomp_job {
@@ -5262,6 +5495,14 @@ fn dialog_name(dialog: Dialog) -> &'static str {
         Dialog::Decode => "Decode",
         Dialog::Gpu => "Gpu",
         Dialog::ApplyType => "ApplyType",
+    }
+}
+
+fn dialog_title(dialog: Dialog) -> &'static str {
+    match dialog {
+        Dialog::Gpu => "GPU Decompile",
+        Dialog::ApplyType => "Apply Data Type",
+        other => dialog_name(other),
     }
 }
 

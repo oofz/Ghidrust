@@ -859,6 +859,13 @@ impl Shell {
             .as_ref()
             .map(|j| (j.label.clone(), j.started_at.elapsed().as_secs_f32()));
         let analyzing = self.analysis_fraction();
+        let gpu_batch = self.gpu_batch_job.as_ref().map(|j| {
+            (
+                j.snapshot.progress_label(),
+                j.snapshot.fraction(),
+                j.snapshot.cancelling,
+            )
+        });
         let is_analyzed = self.analyzed;
         let can_back = self.nav.can_back();
         let can_fwd = self.nav.can_forward();
@@ -1000,6 +1007,68 @@ impl Shell {
                             cancelling,
                             cx.listener(|this, _: &MouseUpEvent, _, cx| {
                                 this.act("reverse.cancel_analysis");
+                                cx.notify();
+                            }),
+                        )),
+                );
+        } else if let Some((batch_label, frac, cancelling)) = gpu_batch {
+            let fill_w = (frac.clamp(0.0, 1.0) * 140.0).max(10.0);
+            let badge_bg = if cancelling { ink.warn_bg } else { ink.selected };
+            let badge_fg = if cancelling { ink.warn } else { ink.on_selected };
+            let badge_txt = if cancelling {
+                "Cancelling…"
+            } else {
+                "GPU Batch…"
+            };
+            status_row = status_row
+                .child(status_badge(badge_txt, badge_bg, badge_fg, false))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(DESKTOP_LABEL))
+                        .text_color(rgb(ink.on_surface))
+                        .child(batch_label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(140.))
+                                .h(px(7.))
+                                .rounded_full()
+                                .bg(rgb(ink.outline))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .w(px(fill_w))
+                                        .h(px(7.))
+                                        .rounded_full()
+                                        .bg(rgb(if cancelling { ink.warn } else { ink.primary })),
+                                ),
+                        )
+                        .child(compact_action(
+                            "rev-open-gpu-panel",
+                            "View",
+                            ink,
+                            false,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("analysis.gpu_decompile");
+                                cx.notify();
+                            }),
+                        ))
+                        .child(compact_action(
+                            "rev-cancel-gpu-batch",
+                            if cancelling { "Cancelling…" } else { "Cancel" },
+                            ink,
+                            cancelling,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("gpu.batch.cancel");
                                 cx.notify();
                             }),
                         )),
@@ -2216,17 +2285,17 @@ impl Shell {
             };
             status_badge(lbl, ink.selected, ink.on_selected, false)
         } else {
-            match rec.as_ref().map(|r| r.engine) {
-                Some(DecompEngine::Stage1) => {
-                    status_badge("Decompiled · Full C", ink.ok_bg, ink.ok, true)
+            match rec.as_ref() {
+                Some(r) if r.engine == DecompEngine::Stage1 => {
+                    status_badge(r.badge_label(), ink.ok_bg, ink.ok, true)
                 }
-                Some(DecompEngine::Gpu) => {
-                    status_badge("Decompiled · GPU", ink.ok_bg, ink.ok, true)
+                Some(r) if r.engine == DecompEngine::Gpu => {
+                    status_badge(r.badge_label(), ink.ok_bg, ink.ok, true)
                 }
-                Some(DecompEngine::Stage0) => {
-                    status_badge("Preview (Stage 0)", ink.selected, ink.on_selected, false)
+                Some(r) if r.engine == DecompEngine::Stage0 => {
+                    status_badge(r.badge_label(), ink.selected, ink.on_selected, false)
                 }
-                None => status_badge("Not decompiled", ink.high, ink.variant, false),
+                _ => status_badge("Not decompiled", ink.high, ink.variant, false),
             }
         };
         let metrics_text = if let Some((name, entry, _, secs)) = &decomp_busy {
@@ -2355,7 +2424,17 @@ impl Shell {
                             rec.is_some() && active_engine == DecompEngine::Gpu,
                             ink,
                             cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                                this.act("decompile.gpu");
+                                this.act("reverse.decomp.gpu");
+                                cx.notify();
+                            }),
+                        ))
+                        .child(compact_action(
+                            "stage-gpu-batch",
+                            "Batch all functions (GPU)",
+                            ink,
+                            self.gpu_batch_job.is_some(),
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("analysis.gpu_decompile");
                                 cx.notify();
                             }),
                         ))
@@ -3951,7 +4030,7 @@ fn decomp_line(line: &decomp_tokens::DecompLine, hot: bool, ink: Ink) -> AnyElem
     row.into_any_element()
 }
 
-fn status_badge(label: impl Into<SharedString>, bg: u32, fg: u32, with_check: bool) -> AnyElement {
+pub(super) fn status_badge(label: impl Into<SharedString>, bg: u32, fg: u32, with_check: bool) -> AnyElement {
     div()
         .flex()
         .flex_none()

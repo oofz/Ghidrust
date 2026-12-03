@@ -271,6 +271,7 @@ pub const MENUS: &[Menu] = &[
             item("tools.bit_patterns", "Function Bit Patterns Explorer"),
             item("tools.benchmarks", "Benchmarks"),
             item("tools.decode", "Decode Support"),
+            item("analysis.gpu_decompile", "GPU Decompile…"),
         ],
     },
     Menu {
