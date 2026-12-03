@@ -1,7 +1,7 @@
 //! CLI + helpers for native network investigation (`ghidrust net …`).
 
 use ghidrust_agent::{is_network_observe_tool, AgentMode};
-use ghidrust_net_attr::{list_connections, owner_for_pid, ConnFilter};
+use ghidrust_net_attr::{list_connections, owner_for_pid, process_names_snapshot, ConnFilter};
 use ghidrust_net_capture::{
     capture_frames, capture_start, capture_status, capture_stop, flows, list_interfaces, read_frames,
     CaptureStartRequest,
@@ -10,21 +10,21 @@ use ghidrust_net_correlate::{
     compile_playbook, execute_closed_loop, execute_playbook_offline, playbook_to_mcp_chain,
 };
 use ghidrust_net_detect::{
-    attr_owners_from_conns, compile_rules_text, detect_capture_file, detect_frames, detect_new_frames,
-    last_alerts, load_rules,
+    attr_owners_from_conns, detect_capture_file, detect_frames, detect_new_frames, last_alerts,
+    load_rules,
 };
 use ghidrust_net_flow::Frame;
 use ghidrust_net_parse::extract_pivots;
 use ghidrust_net_rules::{
-    compile_rules, install_et_open, list_rules_json, load_active_ruleset, CompiledRuleset,
-    InstallOpts,
+    active_pack_path, install_et_open, list_rules_json, load_active_ruleset, load_rule_pack,
+    CompiledRuleset, InstallOpts,
 };
 use ghidrust_net_schema::{
-    Alert, ClosedLoopConfig, Confidence, FlowKey, NetHint, NetworkInfo, Owner,
+    Alert, ClosedLoopConfig, Confidence, ConnectionView, FlowKey, NetHint, NetworkInfo, Owner,
 };
 use serde_json::{json, Value};
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -84,8 +84,9 @@ fn print_net_help() {
            ghidrust net capture stop|status <session_id> [--json]\n\
            ghidrust net flows <session_id> [--max N] [--json]\n\
            ghidrust net rules update et-open [--from-archive FILE] [--url URL] [--et-version V] [--dest DIR] [--json]\n\
-           ghidrust net rules list [--json]\n\
-           ghidrust net rules check|load --path FILE [--json]\n\
+           ghidrust net rules install [et-open] [--from-archive FILE] [--url URL] [--et-version V] [--dest DIR] [--json]\n\
+           ghidrust net rules list|active [--json]\n\
+           ghidrust net rules check|load --path FILE|DIR [--json]\n\
            ghidrust net ids [--once|status] [--replay FILE] [--json]\n\
            ghidrust net ids follow [--iface NAME] [--json]\n\
            ghidrust net ids block --ip IP --port N [--proto tcp] --confirm [--json]\n\
@@ -96,7 +97,10 @@ fn print_net_help() {
            ghidrust net dig [--path FILE] [--host H] [--ioc S] [--from-alert ID] [--execute] [--live] [--json]\n\
            ghidrust net playbook [--path FILE] [--host H] [--ioc S] [--json]\n\
            ghidrust net ips status|enable|disable|list|unblock <id>|clear [--json]\n\
-           ghidrust net quarantine list|plan --path FILE|apply --id ID --confirm|restore --id ID|open --id ID|auto on|off|status [--json]\n\
+           ghidrust net decision allow-once|always-allow|quarantine [--id ID] [--path FILE] [--confirm] [--json]\n\
+           ghidrust net allowlist [list|add <path>|remove <path>|check <path>] [--json]\n\
+           ghidrust net quarantine list|status|plan --path FILE|apply --id ID --confirm|restore --id ID|open --id ID|auto on|off|status [--json]\n\
+           ghidrust net decompile-target [--path FILE | --pid N] [--va HEX] [--engine stage0|stage1|gpu] [--all] [--json]\n\
            ghidrust netd [--once] [--json]   # default: named pipe \\\\.\\pipe\\ghidrust-netd\n\
          \n\
          Detect (no --rules) uses the active ET Open pack + rules/ghidrust-minimal.rules.\n\
@@ -127,8 +131,8 @@ pub fn cmd_net(args: &[String], json: bool) -> ExitCode {
         "connections" => cmd_connections(&args[1..], json),
         "owners" => cmd_owners(&args[1..], json),
         "ifaces" => {
-            let v = list_interfaces();
-            print_val(&json!({"interfaces": v}), json);
+            let v = enriched_ifaces_json();
+            print_val(&v, json);
             ExitCode::SUCCESS
         }
         "capture" => cmd_capture(&args[1..], json),
@@ -146,8 +150,11 @@ pub fn cmd_net(args: &[String], json: bool) -> ExitCode {
         }
         "rules" => cmd_rules(&args[1..], json),
         "ips" => crate::net_ips::cmd_ips(&args[1..], json),
+        "decision" => crate::net_ips::cmd_decision(&args[1..], json),
+        "allowlist" => crate::net_ips::cmd_allowlist(&args[1..], json),
         "quarantine" => crate::net_ips::cmd_quarantine(&args[1..], json),
         "pivots" => cmd_pivots(&args[1..], json),
+        "decompile-target" | "decompile_target" => cmd_decompile_target(&args[1..], json),
         other => {
             eprintln!("unknown net subcommand: {other}");
             ExitCode::from(2)
@@ -256,6 +263,186 @@ fn cmd_playbook(args: &[String], json: bool) -> ExitCode {
     }
 }
 
+fn split_host(endpoint: &str) -> &str {
+    if let Some(rest) = endpoint.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(endpoint)
+    } else if let Some((h, _)) = endpoint.rsplit_once(':') {
+        h
+    } else {
+        endpoint
+    }
+}
+
+fn classify_origin(row: &ConnectionView) -> &'static str {
+    if row.state.eq_ignore_ascii_case("listen") || row.remote.is_empty() || row.remote == "*:*" || row.remote == "0.0.0.0:0" || row.remote == "[::]:0" {
+        return "listening";
+    }
+    let ip = split_host(&row.remote);
+    if ip == "127.0.0.1" || ip == "::1" || ip.starts_with("127.") {
+        "local_loopback"
+    } else if ip.starts_with("10.")
+        || ip.starts_with("192.168.")
+        || ip.starts_with("169.254.")
+        || ip.starts_with("fe80:")
+        || ip.starts_with("fc")
+        || ip.starts_with("fd")
+        || ip
+            .strip_prefix("172.")
+            .and_then(|r| r.split('.').next())
+            .and_then(|o| o.parse::<u8>().ok())
+            .map(|o| (16..=31).contains(&o))
+            .unwrap_or(false)
+    {
+        "private_lan"
+    } else {
+        "external"
+    }
+}
+
+fn basename_of(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn enriched_connections_json(rows: &[ConnectionView]) -> Value {
+    let names = process_names_snapshot();
+    let ifaces = list_interfaces();
+    let mut ip_to_iface: HashMap<String, String> = HashMap::new();
+    for iface in &ifaces {
+        let Some(iname) = iface.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if let Some(v4) = iface.get("ipv4").and_then(|v| v.as_str()) {
+            ip_to_iface.insert(v4.to_string(), iname.to_string());
+        }
+        if let Some(ips) = iface.get("ips").and_then(|v| v.as_array()) {
+            for ip in ips.iter().filter_map(|v| v.as_str()) {
+                ip_to_iface.insert(ip.to_string(), iname.to_string());
+            }
+        }
+    }
+    // Correlate local loopback peers: (local, remote) -> (pid, process_name)
+    let mut endpoint_owner: HashMap<(String, String), (u32, Option<String>)> = HashMap::new();
+    for r in rows {
+        let pname = r
+            .image_path
+            .as_deref()
+            .map(basename_of)
+            .or_else(|| names.get(&r.pid).cloned());
+        endpoint_owner.insert((r.local.clone(), r.remote.clone()), (r.pid, pname));
+    }
+
+    let enriched: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let process_name = r
+                .image_path
+                .as_deref()
+                .map(basename_of)
+                .or_else(|| names.get(&r.pid).cloned());
+            let origin = classify_origin(r);
+            let local_ip = split_host(&r.local);
+            let iface = ip_to_iface.get(local_ip).cloned();
+            let peer = if origin == "local_loopback" {
+                endpoint_owner
+                    .get(&(r.remote.clone(), r.local.clone()))
+                    .cloned()
+            } else {
+                None
+            };
+            let mut v = serde_json::to_value(r).unwrap_or(json!({}));
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("process_name".into(), json!(process_name));
+                obj.insert("origin".into(), json!(origin));
+                obj.insert("interface".into(), json!(iface));
+                if let Some((peer_pid, peer_name)) = peer {
+                    obj.insert("local_peer_pid".into(), json!(peer_pid));
+                    obj.insert("local_peer_name".into(), json!(peer_name));
+                }
+            }
+            v
+        })
+        .collect();
+    json!({
+        "count": enriched.len(),
+        "connections": enriched,
+    })
+}
+
+fn enriched_ifaces_json() -> Value {
+    let ifaces = list_interfaces();
+    let conns = list_connections(&ConnFilter::default()).unwrap_or_default();
+    let names = process_names_snapshot();
+    let rows: Vec<Value> = ifaces
+        .into_iter()
+        .map(|mut iface| {
+            let mut match_ips: HashSet<String> = iface
+                .get("ips")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(v4) = iface.get("ipv4").and_then(|v| v.as_str()) {
+                match_ips.insert(v4.to_string());
+            }
+            if iface
+                .get("loopback")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                match_ips.insert("127.0.0.1".into());
+                match_ips.insert("::1".into());
+            }
+            let mut active_count = 0usize;
+            let mut active_bins = BTreeSet::new();
+            for c in &conns {
+                let lip = split_host(&c.local);
+                if match_ips.contains(lip) {
+                    active_count += 1;
+                    if let Some(bin) = c
+                        .image_path
+                        .as_deref()
+                        .map(basename_of)
+                        .or_else(|| names.get(&c.pid).cloned())
+                    {
+                        active_bins.insert(bin);
+                    }
+                }
+            }
+            let status = if iface.get("up").and_then(|v| v.as_bool()).unwrap_or(false) {
+                "up"
+            } else {
+                "down"
+            };
+            let friendly = iface
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if let Some(obj) = iface.as_object_mut() {
+                obj.insert("friendly_name".into(), json!(friendly));
+                obj.insert("status".into(), json!(status));
+                obj.insert("active_connections".into(), json!(active_count));
+                obj.insert(
+                    "active_binaries".into(),
+                    json!(active_bins.into_iter().collect::<Vec<_>>()),
+                );
+            }
+            iface
+        })
+        .collect();
+    json!({
+        "count": rows.len(),
+        "interfaces": rows,
+    })
+}
+
 fn cmd_connections(args: &[String], json: bool) -> ExitCode {
     let filter = ConnFilter {
         pid: opt(args, "pid").and_then(|s| s.parse().ok()),
@@ -267,16 +454,25 @@ fn cmd_connections(args: &[String], json: bool) -> ExitCode {
     match list_connections(&filter) {
         Ok(rows) => {
             if json {
-                print_val(&json!({"connections": rows}), true);
+                print_val(&enriched_connections_json(&rows), true);
             } else {
+                let names = process_names_snapshot();
                 for r in &rows {
+                    let pname = r
+                        .image_path
+                        .as_deref()
+                        .map(basename_of)
+                        .or_else(|| names.get(&r.pid).cloned())
+                        .unwrap_or_else(|| "-".into());
                     println!(
-                        "{:>6} {:4} {:22} -> {:22} {:12} {}",
+                        "{:>6} {:<16} {:4} {:22} -> {:22} {:12} {:14} {}",
                         r.pid,
+                        pname,
                         r.proto,
                         r.local,
                         r.remote,
                         r.state,
+                        classify_origin(r),
                         r.image_path.as_deref().unwrap_or("-")
                     );
                 }
@@ -647,10 +843,35 @@ fn cmd_detect(args: &[String], json: bool) -> ExitCode {
     }
 }
 
+fn rules_active_json() -> Value {
+    let mut v = list_rules_json();
+    let active = active_pack_path();
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("active_installed".into(), json!(active.is_some()));
+        obj.insert(
+            "active_path".into(),
+            json!(active.as_ref().map(|p| p.display().to_string())),
+        );
+    }
+    v
+}
+
+fn rules_check_path(path: &str) -> Result<Value, String> {
+    let set = load_rule_pack(Path::new(path)).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "ok": true,
+        "path": path,
+        "is_dir": Path::new(path).is_dir(),
+        "rule_count": set.rules.len(),
+        "skipped": set.skipped.len(),
+        "warnings": set.warnings,
+    }))
+}
+
 fn cmd_rules(args: &[String], json: bool) -> ExitCode {
     if args.is_empty() {
         eprintln!(
-            "usage: ghidrust net rules list|load|check|update et-open [--from-archive FILE] [--et-version V] [--url URL] [--dest DIR] [--json]"
+            "usage: ghidrust net rules list|active|load|check|update|install et-open [--from-archive FILE] [--et-version V] [--url URL] [--dest DIR] [--json]"
         );
         return ExitCode::from(2);
     }
@@ -659,7 +880,11 @@ fn cmd_rules(args: &[String], json: bool) -> ExitCode {
             print_val(&list_rules_json(), json);
             ExitCode::SUCCESS
         }
-        "update" => {
+        "active" | "status" => {
+            print_val(&rules_active_json(), json);
+            ExitCode::SUCCESS
+        }
+        "update" | "install" => {
             let rest = &args[1..];
             let _ = rest.first().map(|s| s.as_str()); // et-open
             let opts = InstallOpts {
@@ -690,22 +915,12 @@ fn cmd_rules(args: &[String], json: bool) -> ExitCode {
         }
         "load" | "check" => {
             let Some(path) = opt(args, "path").or_else(|| args.get(1).cloned()) else {
-                eprintln!("usage: ghidrust net rules check --path FILE");
+                eprintln!("usage: ghidrust net rules check --path FILE|DIR");
                 return ExitCode::from(2);
             };
-            match std::fs::read_to_string(&path) {
-                Ok(text) => {
-                    let set = compile_rules(&text);
-                    print_val(
-                        &json!({
-                            "ok": true,
-                            "path": path,
-                            "rule_count": set.rules.len(),
-                            "skipped": set.skipped.len(),
-                            "warnings": set.warnings,
-                        }),
-                        json,
-                    );
+            match rules_check_path(&path) {
+                Ok(v) => {
+                    print_val(&v, json);
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -721,21 +936,10 @@ fn cmd_rules(args: &[String], json: bool) -> ExitCode {
     }
 }
 
-fn cmd_pivots(args: &[String], json: bool) -> ExitCode {
-    let Some(path) = opt(args, "pcap").or_else(|| opt(args, "file")).or_else(|| args.first().cloned()) else {
-        eprintln!("usage: ghidrust net pivots --pcap FILE [-json]");
-        return ExitCode::from(2);
-    };
-    let data = match std::fs::read(&path) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    // Prefer native capture frames' payloads if magic matches.
+fn extract_pivots_from_path(path: &str) -> Result<ghidrust_net_schema::PivotFields, String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let piv = if data.starts_with(ghidrust_net_capture::CAPTURE_MAGIC) {
-        match ghidrust_net_capture::read_frames(std::path::Path::new(&path)) {
+        match ghidrust_net_capture::read_frames(Path::new(path)) {
             Ok(frames) => {
                 let mut acc = ghidrust_net_schema::PivotFields::default();
                 for f in frames {
@@ -756,8 +960,173 @@ fn cmd_pivots(args: &[String], json: bool) -> ExitCode {
     } else {
         extract_pivots(&data)
     };
-    print_val(&serde_json::to_value(&piv).unwrap(), json);
-    ExitCode::SUCCESS
+    Ok(piv)
+}
+
+fn cmd_pivots(args: &[String], json: bool) -> ExitCode {
+    let Some(path) = opt(args, "pcap")
+        .or_else(|| opt(args, "file"))
+        .or_else(|| args.first().cloned())
+    else {
+        eprintln!("usage: ghidrust net pivots --pcap FILE [-json]");
+        return ExitCode::from(2);
+    };
+    match extract_pivots_from_path(&path) {
+        Ok(piv) => {
+            print_val(&serde_json::to_value(&piv).unwrap(), json);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub fn decompile_target_op(
+    path: Option<&str>,
+    pid: Option<u32>,
+    va: Option<u64>,
+    engine: &str,
+    all: bool,
+) -> Result<Value, String> {
+    let (resolved_path, resolved_from) = if let Some(p) = path {
+        (p.to_string(), "path".to_string())
+    } else if let Some(pid_val) = pid {
+        let from_owner = owner_for_pid(pid_val)
+            .ok()
+            .and_then(|o| o.image_path);
+        let from_conns = if from_owner.is_none() {
+            list_connections(&ConnFilter {
+                pid: Some(pid_val),
+                ..Default::default()
+            })
+            .ok()
+            .and_then(|rows| rows.into_iter().find_map(|r| r.image_path))
+        } else {
+            None
+        };
+        let p = from_owner
+            .or(from_conns)
+            .ok_or_else(|| format!("unable to resolve binary image path for pid {pid_val}"))?;
+        (p, format!("pid:{pid_val}"))
+    } else {
+        return Err("provide --path FILE or --pid N".into());
+    };
+
+    let mut prog = ghidrust_core::load_path(&resolved_path).map_err(|e| e.to_string())?;
+    let target_meta = json!({
+        "path": resolved_path,
+        "pid": pid,
+        "resolved_from": resolved_from,
+        "binary_name": prog.name,
+        "format": prog.format,
+    });
+
+    match engine.to_ascii_lowercase().as_str() {
+        "gpu" => {
+            let report = if all {
+                if prog.analysis.functions.is_empty() {
+                    let _ = ghidrust_core::run_analyzers(&mut prog, &["Function Start Search"]);
+                }
+                ghidrust_decomp::gpu_decompile_program_batch(&prog, 256, Some(64))?
+            } else {
+                let (entry, _) = crate::friction::resolve_and_entry(&mut prog, va)?;
+                ghidrust_decomp::gpu_decompile_function(&prog, Some(entry), 256)?
+            };
+            Ok(json!({
+                "target": target_meta,
+                "engine": "gpu",
+                "backend_mode": report.backend_mode,
+                "backend": report.backend,
+                "adapter": report.adapter,
+                "api": report.api,
+                "scope": report.scope,
+                "functions_decompiled": report.functions_decompiled,
+                "elapsed_ms": report.elapsed_ms,
+                "code": report.primary_pseudo_c(),
+                "functions": report.functions,
+            }))
+        }
+        "stage0" | "stage-0" => {
+            let (entry, _) = crate::friction::resolve_and_entry(&mut prog, va)?;
+            let d = ghidrust_decomp::decompile_at(&prog, entry, 128).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "target": target_meta,
+                "engine": "stage0",
+                "entry": format!("{:#x}", d.entry),
+                "name": d.name,
+                "blocks": d.blocks.len(),
+                "insns": d.insn_count,
+                "code": d.pseudo_c,
+                "pseudo_c": d.pseudo_c,
+            }))
+        }
+        _ => {
+            let (entry, _) = crate::friction::resolve_and_entry(&mut prog, va)?;
+            let conv = if prog.format.to_ascii_lowercase().contains("pe") {
+                ghidrust_types::CallConv::Windows
+            } else {
+                ghidrust_types::CallConv::SystemV
+            };
+            let (d, s1) = ghidrust_decomp::decompile_stage1_at(&prog, entry, 128, conv)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "target": target_meta,
+                "engine": "stage1",
+                "entry": format!("{:#x}", d.entry),
+                "name": d.name,
+                "blocks": d.blocks.len(),
+                "insns": d.insn_count,
+                "lift_ratio": s1.coverage.ratio(),
+                "code": s1.pseudo_c,
+                "pseudo_c": s1.pseudo_c,
+            }))
+        }
+    }
+}
+
+fn cmd_decompile_target(args: &[String], json: bool) -> ExitCode {
+    let path = opt(args, "path").or_else(|| {
+        args.first()
+            .filter(|a| !a.starts_with('-'))
+            .cloned()
+    });
+    let pid = opt(args, "pid").and_then(|s| s.parse::<u32>().ok());
+    let va = opt(args, "va")
+        .or_else(|| opt(args, "addr"))
+        .and_then(|s| crate::friction::parse_u64(&s).ok());
+    let engine = opt(args, "engine").unwrap_or_else(|| {
+        if flag(args, "gpu") {
+            "gpu".into()
+        } else if flag(args, "stage0") {
+            "stage0".into()
+        } else {
+            "stage1".into()
+        }
+    });
+    let all = flag(args, "all");
+    match decompile_target_op(path.as_deref(), pid, va, &engine, all) {
+        Ok(v) => {
+            if json {
+                print_val(&v, true);
+            } else {
+                println!(
+                    "target={} engine={}",
+                    v["target"]["path"].as_str().unwrap_or(""),
+                    v["engine"].as_str().unwrap_or("")
+                );
+                if let Some(code) = v["code"].as_str() {
+                    print!("{code}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// MCP dispatch for net_* tools.
@@ -819,11 +1188,14 @@ pub fn mcp_net(tool: &str, args: &Value, mode: AgentMode) -> Result<String, Stri
                 pid: args.get("pid").and_then(|v| v.as_u64()).map(|u| u as u32),
                 path_substr: args.get("path").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 proto: args.get("proto").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                listening_only: args
+                    .get("listening")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
                 max: args.get("max").and_then(|v| v.as_u64()).map(|u| u as usize),
-                ..Default::default()
             };
             let rows = list_connections(&filter).map_err(|e| e.to_string())?;
-            Ok(serde_json::to_string_pretty(&json!({"connections": rows})).unwrap())
+            Ok(serde_json::to_string_pretty(&enriched_connections_json(&rows)).unwrap())
         }
         "net_owners" => {
             let pid = args
@@ -833,7 +1205,32 @@ pub fn mcp_net(tool: &str, args: &Value, mode: AgentMode) -> Result<String, Stri
             let o = owner_for_pid(pid).map_err(|e| e.to_string())?;
             Ok(serde_json::to_string_pretty(&o).unwrap())
         }
-        "net_ifaces" => Ok(serde_json::to_string_pretty(&json!({"interfaces": list_interfaces()})).unwrap()),
+        "net_ifaces" => Ok(serde_json::to_string_pretty(&enriched_ifaces_json()).unwrap()),
+        "net_ids" => {
+            let conns = list_connections(&ConnFilter::default()).unwrap_or_default();
+            let mut alerts = last_alerts(Some(64));
+            if alerts.is_empty() {
+                alerts = ALERT_INDEX.lock().unwrap().clone();
+            }
+            if let Some(replay) = args.get("replay").and_then(|v| v.as_str()) {
+                let (rules, _) =
+                    resolve_detect_rules(args.get("rules").and_then(|v| v.as_str()))?;
+                let frames = read_frames(Path::new(replay)).map_err(|e| e.to_string())?;
+                let owners = attr_owners_from_conns(&frames, &conns);
+                let detected = detect_frames(&frames, &rules, &owners)?;
+                ALERT_INDEX.lock().unwrap().clone_from(&detected);
+                alerts = detected;
+            }
+            let policy = ghidrust_net_enforce::load_policy(&ghidrust_net_enforce::policy_dir());
+            Ok(serde_json::to_string_pretty(&json!({
+                "ids": "snapshot",
+                "connections": enriched_connections_json(&conns)["connections"],
+                "alerts": alerts,
+                "ips": ghidrust_net_enforce::ips_enabled(),
+                "auto_quarantine": policy.auto_quarantine && policy.auto_quarantine_confirmed,
+            }))
+            .unwrap())
+        }
         "net_capture_start" => {
             let req = CaptureStartRequest {
                 iface: args.get("iface").and_then(|v| v.as_str()).map(|s| s.to_string()),
@@ -841,7 +1238,11 @@ pub fn mcp_net(tool: &str, args: &Value, mode: AgentMode) -> Result<String, Stri
                 pid: args.get("pid").and_then(|v| v.as_u64()).map(|u| u as u32),
                 path_substr: args.get("path").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 out_dir: args.get("out").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                replay_path: args.get("replay_path").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                replay_path: args
+                    .get("replay_path")
+                    .or_else(|| args.get("replay"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
                 ..Default::default()
             };
             let r = capture_start(req).map_err(|e| e.to_string())?;
@@ -873,12 +1274,35 @@ pub fn mcp_net(tool: &str, args: &Value, mode: AgentMode) -> Result<String, Stri
             Ok(serde_json::to_string_pretty(&json!({"flows": v})).unwrap())
         }
         "net_detect" => {
+            let (rules, rules_path) =
+                resolve_detect_rules(args.get("rules").and_then(|v| v.as_str()))?;
+            if let Some(payload_file) = args.get("payload_file").and_then(|v| v.as_str()) {
+                let data = std::fs::read(payload_file).map_err(|e| e.to_string())?;
+                let frames = vec![Frame {
+                    ts_ms: 0,
+                    proto: "tcp".into(),
+                    src: "10.0.0.1".into(),
+                    dst: "10.0.0.2".into(),
+                    src_port: 12345,
+                    dst_port: 80,
+                    payload: data,
+                    tcp_seq: None,
+                    tcp_ack: None,
+                    tcp_flags: None,
+                    owner: None,
+                }];
+                let alerts = detect_frames(&frames, &rules, &[])?;
+                ALERT_INDEX.lock().unwrap().clone_from(&alerts);
+                crate::net_ips::after_detect(&alerts);
+                return Ok(
+                    serde_json::to_string_pretty(&json!({"alerts": alerts, "rules": rules_path}))
+                        .unwrap(),
+                );
+            }
             let pcap = args
                 .get("pcap")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| "pcap required".to_string())?;
-            let (rules, rules_path) =
-                resolve_detect_rules(args.get("rules").and_then(|v| v.as_str()))?;
+                .ok_or_else(|| "pcap or payload_file required".to_string())?;
             let mut attr: Vec<(FlowKey, Owner)> = Vec::new();
             if let Some(ap) = args.get("attr").and_then(|v| v.as_str()) {
                 if let Ok(text) = std::fs::read_to_string(ap) {
@@ -913,7 +1337,8 @@ pub fn mcp_net(tool: &str, args: &Value, mode: AgentMode) -> Result<String, Stri
             Ok(serde_json::to_string_pretty(&json!({"alerts": alerts})).unwrap())
         }
         "net_rules_list" => Ok(serde_json::to_string_pretty(&list_rules_json()).unwrap()),
-        "net_rules_update" => {
+        "net_rules_active" => Ok(serde_json::to_string_pretty(&rules_active_json()).unwrap()),
+        "net_rules_update" | "net_rules_install" => {
             let opts = InstallOpts {
                 from_archive: args.get("from_archive").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 url: args.get("url").and_then(|v| v.as_str()).map(|s| s.to_string()),
@@ -929,27 +1354,40 @@ pub fn mcp_net(tool: &str, args: &Value, mode: AgentMode) -> Result<String, Stri
                 .get("path")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "path required".to_string())?;
-            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-            let set = compile_rules_text(&text)?;
-            Ok(serde_json::to_string_pretty(&json!({
-                "ok": true,
-                "path": path,
-                "rule_count": set.rules.len(),
-                "skipped": set.skipped.len(),
-                "warnings": set.warnings
-            }))
-            .unwrap())
+            let v = rules_check_path(path)?;
+            Ok(serde_json::to_string_pretty(&v).unwrap())
         }
         "net_pivots" => {
             let pcap = args
                 .get("pcap")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "pcap required".to_string())?;
-            let data = std::fs::read(pcap).map_err(|e| e.to_string())?;
-            let piv = extract_pivots(&data);
+            let piv = extract_pivots_from_path(pcap)?;
             Ok(serde_json::to_string_pretty(&piv).unwrap())
         }
-        name if name.starts_with("net_ips_") || name.starts_with("net_quarantine_") => {
+        "net_decompile_target" => {
+            let path = args.get("path").and_then(|v| v.as_str());
+            let pid = args.get("pid").and_then(|v| v.as_u64()).map(|u| u as u32);
+            let va = match args
+                .get("va")
+                .or_else(|| args.get("addr"))
+                .and_then(|v| v.as_str())
+            {
+                Some(s) => Some(crate::friction::parse_u64(s)?),
+                None => None,
+            };
+            let engine = args
+                .get("engine")
+                .and_then(|v| v.as_str())
+                .unwrap_or("stage1");
+            let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+            let v = decompile_target_op(path, pid, va, engine, all)?;
+            Ok(serde_json::to_string_pretty(&v).unwrap())
+        }
+        name if name.starts_with("net_ips_")
+            || name.starts_with("net_quarantine_")
+            || matches!(name, "net_decision" | "net_allowlist") =>
+        {
             crate::net_ips::mcp_ips(name, args)
         }
         "net_job_get" => {

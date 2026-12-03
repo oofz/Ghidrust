@@ -11,9 +11,9 @@ pub struct CryptoCapabilityHit {
     pub capability: String,
     pub tag: String,
     pub evidence: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub attack: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub mbc: Option<String>,
 }
 

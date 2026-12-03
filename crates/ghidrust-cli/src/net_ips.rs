@@ -147,19 +147,19 @@ pub fn cmd_ips(args: &[String], json: bool) -> ExitCode {
             ExitCode::SUCCESS
         }
         "enable" => {
-            if let Err(e) = set_ips_enabled(&ips_dir(), true) {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-            print_val(&json!({"enabled": true}), json);
+            let v = ips_enable_json();
+            print_val(&v, json);
             ExitCode::SUCCESS
         }
         "disable" => {
-            if let Err(e) = set_ips_enabled(&ips_dir(), false) {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-            print_val(&json!({"enabled": false}), json);
+            let v = match ips_disable_json() {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            print_val(&v, json);
             ExitCode::SUCCESS
         }
         "list" => match with_enforcer(|e| e.list()) {
@@ -217,6 +217,11 @@ pub fn cmd_quarantine(args: &[String], json: bool) -> ExitCode {
     }
     let root = qroot();
     match args[0].as_str() {
+        "status" => {
+            let v = quarantine_status_json();
+            print_val(&v, json);
+            ExitCode::SUCCESS
+        }
         "list" => {
             let pending = PENDING.lock().unwrap().clone();
             let jobs = list_jobs(&root);
@@ -508,6 +513,266 @@ pub fn cmd_netd(args: &[String], json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+pub fn ips_enable_json() -> Value {
+    match live_engine_available() {
+        Ok(()) => match set_ips_enabled(&ips_dir(), true) {
+            Ok(()) => json!({
+                "enabled": true,
+                "kernel": true,
+                "privilege_ok": true,
+                "status": "enabled",
+            }),
+            Err(e) => json!({
+                "enabled": false,
+                "kernel": false,
+                "privilege_ok": true,
+                "status": "policy_error",
+                "error": e,
+            }),
+        },
+        Err(e) => json!({
+            "enabled": false,
+            "kernel": false,
+            "privilege_ok": false,
+            "status": e.code,
+            "error": e.to_string(),
+        }),
+    }
+}
+
+pub fn ips_disable_json() -> Result<Value, String> {
+    match set_ips_enabled(&ips_dir(), false) {
+        Ok(()) => Ok(json!({
+            "enabled": false,
+            "ok": true,
+            "status": "disabled",
+        })),
+        Err(e) if !ips_enabled() => Ok(json!({
+            "enabled": false,
+            "ok": true,
+            "status": "already_disabled",
+            "note": format!("IPS is already disabled (policy dir not writable: {e})"),
+        })),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn quarantine_status_json() -> Value {
+    let root = qroot();
+    let pending = PENDING.lock().unwrap().clone();
+    let jobs = list_jobs(&root);
+    let p = load_policy(&ips_dir());
+    json!({
+        "vault": root.display().to_string(),
+        "pending_count": pending.len(),
+        "job_count": jobs.len(),
+        "auto_quarantine": p.auto_quarantine,
+        "auto_quarantine_confirmed": p.auto_quarantine_confirmed,
+        "ips_enabled": p.enabled || ips_enabled(),
+        "pending": pending,
+        "jobs": jobs,
+    })
+}
+
+pub fn decision_op(
+    action: &str,
+    id: Option<&str>,
+    path: Option<&str>,
+    confirm: bool,
+) -> Result<Value, String> {
+    let kind = match action.to_ascii_lowercase().as_str() {
+        "allow-once" | "allow_once" | "allow" => DecisionKind::AllowOnce,
+        "always-allow" | "always_allow" => DecisionKind::AlwaysAllow,
+        "quarantine" | "decide-quarantine" | "decide_quarantine" => DecisionKind::Quarantine,
+        other => {
+            return Err(format!(
+                "unknown decision action '{other}' (expected allow-once|always-allow|quarantine)"
+            ));
+        }
+    };
+    let root = qroot();
+    if let Some(id_val) = id {
+        let mut pend = PENDING.lock().unwrap();
+        if let Some(p) = pend.iter_mut().find(|x| x.id == id_val) {
+            let mut allow = Allowlist::load(&ips_dir());
+            let k = with_enforcer(|enf| enact_decision(p, kind, enf, &mut allow, &ips_dir()))?;
+            if kind == DecisionKind::Quarantine {
+                if let Some(pid) = p.plan_id.clone() {
+                    if confirm {
+                        if let Err(e) = apply_confirm(&root, &pid, true, &OsRunningCheck) {
+                            p.resolved = DecisionKind::Unresolved;
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            return Ok(json!({
+                "ok": true,
+                "id": id_val,
+                "action": action,
+                "resolved": k,
+            }));
+        }
+    }
+
+    // Direct path fallback for always-allow / quarantine when no pending alert matches
+    match kind {
+        DecisionKind::AlwaysAllow => {
+            let target_path = path.ok_or_else(|| {
+                format!(
+                    "pending decision {} not found (or provide --path to add directly to allowlist)",
+                    id.unwrap_or("(none)")
+                )
+            })?;
+            let mut allow = Allowlist::load(&ips_dir());
+            allow.add(target_path);
+            allow.save(&ips_dir())?;
+            Ok(json!({
+                "ok": true,
+                "action": "always_allow",
+                "path": target_path,
+                "allowlisted": true,
+            }))
+        }
+        DecisionKind::Quarantine => {
+            let target_path = path.ok_or_else(|| {
+                format!(
+                    "pending decision {} not found (or provide --path to plan quarantine)",
+                    id.unwrap_or("(none)")
+                )
+            })?;
+            let plan_id = id
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("decision-{}", std::process::id()));
+            let bytes = std::fs::read(target_path).map_err(|e| e.to_string())?;
+            let plan = QuarantinePlan {
+                id: plan_id.clone(),
+                path: target_path.into(),
+                hash: ghidrust_net_enforce::aead::sha256_hex(&bytes),
+                size: bytes.len() as u64,
+                sid: None,
+                alert_id: None,
+            };
+            let plan_file = write_plan(&root, &plan)?;
+            if confirm {
+                let rep = apply_confirm(&root, &plan_id, true, &OsRunningCheck)?;
+                Ok(json!({
+                    "ok": true,
+                    "action": "quarantine",
+                    "id": plan_id,
+                    "applied": true,
+                    "report": rep,
+                }))
+            } else {
+                Ok(json!({
+                    "ok": true,
+                    "action": "quarantine",
+                    "id": plan_id,
+                    "applied": false,
+                    "plan": plan_file.display().to_string(),
+                    "note": "quarantine plan staged; pass confirm=true to wrap & move file",
+                }))
+            }
+        }
+        DecisionKind::AllowOnce => Ok(json!({
+            "ok": true,
+            "action": "allow_once",
+            "id": id,
+            "resolved": "allow_once",
+            "pending_found": false,
+            "note": "no pending enforcement block matched; traffic remains allowed once",
+        })),
+        DecisionKind::Unresolved => unreachable!(),
+    }
+}
+
+pub fn cmd_decision(args: &[String], json: bool) -> ExitCode {
+    if args.is_empty() {
+        eprintln!(
+            "usage: ghidrust net decision allow-once|always-allow|quarantine [--id ID] [--path FILE] [--confirm] [--json]"
+        );
+        return ExitCode::from(2);
+    }
+    let action = args[0].as_str();
+    let id = opt(args, "id");
+    let path = opt(args, "path");
+    let confirm = flag(args, "confirm");
+    match decision_op(action, id.as_deref(), path.as_deref(), confirm) {
+        Ok(v) => {
+            print_val(&v, json);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub fn allowlist_op(action: &str, path: Option<&str>) -> Result<Value, String> {
+    let dir = ips_dir();
+    let mut allow = Allowlist::load(&dir);
+    match action.to_ascii_lowercase().as_str() {
+        "list" | "" => Ok(json!({
+            "dir": dir.display().to_string(),
+            "count": allow.extra.len(),
+            "entries": allow.extra,
+            "builtin_note": "System32/SysWOW64 and Ghidrust binaries are always protected",
+        })),
+        "add" => {
+            let p = path.ok_or_else(|| "path required for allowlist add".to_string())?;
+            allow.add(p);
+            allow.save(&dir)?;
+            Ok(json!({
+                "ok": true,
+                "action": "add",
+                "path": p,
+                "count": allow.extra.len(),
+                "entries": allow.extra,
+            }))
+        }
+        "remove" | "rm" | "delete" => {
+            let p = path.ok_or_else(|| "path required for allowlist remove".to_string())?;
+            let removed = allow.remove(p);
+            allow.save(&dir)?;
+            Ok(json!({
+                "ok": true,
+                "action": "remove",
+                "path": p,
+                "removed": removed,
+                "count": allow.extra.len(),
+                "entries": allow.extra,
+            }))
+        }
+        "check" => {
+            let p = path.ok_or_else(|| "path required for allowlist check".to_string())?;
+            Ok(json!({
+                "path": p,
+                "allowlisted": allow.contains(p),
+                "builtin": ghidrust_net_enforce::allowlist::is_builtin_allowlisted(p),
+            }))
+        }
+        other => Err(format!(
+            "unknown allowlist action '{other}' (expected list|add|remove|check)"
+        )),
+    }
+}
+
+pub fn cmd_allowlist(args: &[String], json: bool) -> ExitCode {
+    let action = args.first().map(|s| s.as_str()).unwrap_or("list");
+    let path = opt(args, "path").or_else(|| args.get(1).cloned());
+    match allowlist_op(action, path.as_deref()) {
+        Ok(v) => {
+            print_val(&v, json);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub fn mcp_ips(tool: &str, args: &Value) -> Result<String, String> {
     match tool {
         "net_ips_status" => {
@@ -515,7 +780,51 @@ pub fn mcp_ips(tool: &str, args: &Value) -> Result<String, String> {
             Ok(serde_json::to_string_pretty(&json!({
                 "enabled": ips_enabled(),
                 "kernel": live.is_ok(),
+                "privilege_ok": live.is_ok(),
+                "error": live.err().map(|e| e.to_string()),
                 "caps": ["ips", "quarantine"],
+                "grok_investigate": grok_investigate_opt_in(),
+            }))
+            .unwrap())
+        }
+        "net_ips_enable" => Ok(serde_json::to_string_pretty(&ips_enable_json()).unwrap()),
+        "net_ips_disable" => Ok(serde_json::to_string_pretty(&ips_disable_json()?).unwrap()),
+        "net_ips_clear" => {
+            with_enforcer(|e| e.clear_sublayer()).map_err(|e| e.to_string())?;
+            Ok(serde_json::to_string_pretty(&json!({"ok": true})).unwrap())
+        }
+        "net_decision" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "action required (allow_once|always_allow|quarantine)".to_string())?;
+            let id = args.get("id").and_then(|v| v.as_str());
+            let path = args.get("path").and_then(|v| v.as_str());
+            let confirm = args.get("confirm").and_then(|v| v.as_bool()).unwrap_or(false);
+            let v = decision_op(action, id, path, confirm)?;
+            Ok(serde_json::to_string_pretty(&v).unwrap())
+        }
+        "net_allowlist" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            let path = args.get("path").and_then(|v| v.as_str());
+            let v = allowlist_op(action, path)?;
+            Ok(serde_json::to_string_pretty(&v).unwrap())
+        }
+        "net_quarantine_status" => {
+            Ok(serde_json::to_string_pretty(&quarantine_status_json()).unwrap())
+        }
+        "net_quarantine_auto" => {
+            if let Some(enable) = args.get("enabled").and_then(|v| v.as_bool()) {
+                set_auto_quarantine(&ips_dir(), enable)?;
+            }
+            let p = load_policy(&ips_dir());
+            Ok(serde_json::to_string_pretty(&json!({
+                "auto_quarantine": p.auto_quarantine,
+                "confirmed": p.auto_quarantine_confirmed,
+                "ips_enabled": p.enabled || ips_enabled(),
             }))
             .unwrap())
         }

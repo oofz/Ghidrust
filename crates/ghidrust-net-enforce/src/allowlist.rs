@@ -34,6 +34,13 @@ impl Allowlist {
         }
     }
 
+    pub fn remove(&mut self, path: &str) -> bool {
+        let n = norm(path);
+        let before = self.extra.len();
+        self.extra.retain(|e| norm(e) != n);
+        self.extra.len() != before
+    }
+
     pub fn contains(&self, path: &str) -> bool {
         is_builtin_allowlisted(path) || self.extra.iter().any(|e| norm(e) == norm(path))
     }

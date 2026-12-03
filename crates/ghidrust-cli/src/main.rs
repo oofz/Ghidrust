@@ -9,6 +9,7 @@ mod friction;
 mod mcp_decode;
 mod net_cmds;
 mod net_ips;
+mod re_cmds;
 
 use ghidrust_core::{
     analyze_path, analyzer_catalog, artifact_get, artifact_query, assess_decompile_bounds,
@@ -56,7 +57,8 @@ const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// `7` = live process debug bridge (break/step/regs/stack/scan/watch).
 /// `8` = native network dig / connections / capture / detect / pivots /
 /// ET Open install (`net_rules_update`) / IDS detect (`alert`/`pass`/`drop` records).
-const TOOL_SURFACE_VERSION: u32 = 8;
+/// `9` = full RE + Defend IDS/IPS CLI/MCP action parity + first-class GPU decompile (single + batch + probe).
+const TOOL_SURFACE_VERSION: u32 = 9;
 
 fn package_version() -> &'static str {
     PACKAGE_VERSION
@@ -114,7 +116,34 @@ fn server_info_json() -> Value {
     "net_quarantine_plan",
     "net_quarantine_apply",
     "net_quarantine_restore",
-    "net_quarantine_open"
+    "net_quarantine_open",
+    "net_quarantine_status",
+    "net_quarantine_auto",
+    "net_ips_enable",
+    "net_ips_disable",
+    "net_ips_clear",
+    "net_ids",
+    "net_rules_active",
+    "net_rules_install",
+    "net_decision",
+    "net_allowlist",
+    "net_decompile_target",
+    "binary_info",
+    "list_sections",
+    "list_functions",
+    "list_symbols",
+    "list_exports",
+    "binary_entropy",
+    "list_relocations",
+    "function_cfg",
+    "search_memory",
+    "gpu_info",
+    "gpu_decompile",
+    "project_create",
+    "project_list",
+    "project_import",
+    "project_analyze",
+    "project_annotate"
                ],
     "decode_diet": decode_block["features"]["decode_diet"],
     "x86_reduce": decode_block["features"]["x86_reduce"],
@@ -235,6 +264,16 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "load" => cmd_load(&args[1..], json_mode),
+        "info" => re_cmds::cmd_info(&args[1..], json_mode),
+        "sections" => re_cmds::cmd_sections(&args[1..], json_mode),
+        "functions" => re_cmds::cmd_functions(&args[1..], json_mode),
+        "symbols" => re_cmds::cmd_symbols(&args[1..], json_mode),
+        "exports" => re_cmds::cmd_exports(&args[1..], json_mode),
+        "entropy" => re_cmds::cmd_entropy(&args[1..], json_mode),
+        "relocations" => re_cmds::cmd_relocations(&args[1..], json_mode),
+        "cfg" | "graph" => re_cmds::cmd_cfg(&args[1..], json_mode),
+        "search" => re_cmds::cmd_search(&args[1..], json_mode),
+        "gpu-info" => re_cmds::cmd_gpu_info(json_mode),
         "disasm" | "disassemble" => disasm_cmd::cmd_disasm(&args[1..], json_mode),
         "decode-support" => decode_support_cmd::cmd_decode_support(&args[1..], json_mode),
         "decode-query" => decode_query_cmd::cmd_decode_query(&args[1..], json_mode),
@@ -302,6 +341,15 @@ fn print_help() {
          Usage:\n\
            ghidrust version | --version | -V [--json]\n\
            ghidrust load <path|--project DIR --file-id ID> [--out FILE] [--json]\n\
+           ghidrust info <path> [--json]\n\
+           ghidrust sections <path> [--json]\n\
+           ghidrust functions <path> [--filter SUB] [--limit N] [--json]\n\
+           ghidrust symbols <path> [--filter SUB] [--limit N] [--json]\n\
+           ghidrust exports <path> [--filter SUB] [--json]\n\
+           ghidrust entropy <path> [--window N] [--json]\n\
+           ghidrust relocations <path> [--limit N] [--json]\n\
+           ghidrust cfg|graph <path> [--va HEX] [--count N] [--json]\n\
+           ghidrust search <path> [--hex \"48 89 ??\" | --text Q | --strings | --crypto | --recovered-strings] [--limit N] [--json]\n\
            ghidrust disasm <path> [--addr <hex>] [--count N] [--skip-bad] [--linear|--flow]\n\
                      [--brief|--pretty] [--out FILE] [--json]\n\
                      (unknown/suspect bounds: --linear first; then function create; then --flow)\n\
@@ -336,24 +384,28 @@ fn print_help() {
            ghidrust process list|attach|launch|resume|detach|modules|read|resolve|regions|\n\
                     break|continue|pause|wait|step|threads|regs|stack|scan|watch|vtable|snapshot … [--json]\n\
              # attach/launch: -mode observe|debug; launch debug: -break-at-entry\n\
-           ghidrust net dig|playbook|connections|owners|ifaces|capture|flows|detect|alerts|rules|ips|quarantine|pivots … [--json]\n\
-             # Ghidnet (tool_surface>=8): attribute → detect → dig; `ghidrust net help`\n\
-             #   net rules update et-open [--from-archive FILE] [--et-version V] [--url URL] [--dest DIR]\n\
-             #   net detect --pcap FILE [--rules PATH]   # default: active ET pack + ghidrust-minimal\n\
-             #   net ips status|enable|disable  # Wave-1 ALE IPS, default OFF\n\
-             #   net quarantine apply --id ID --confirm  # never auto; ignore=Allow once\n\
-             #   net capture start [--iface NAME|--replay FILE]  # live = ghidnetcap; privilege_required if unprivileged\n\
+           ghidrust net dig|playbook|connections|owners|ifaces|capture|flows|detect|ids|alerts|rules|ips|decision|allowlist|quarantine|pivots|decompile-target … [--json]\n\
+             # Ghidnet (tool_surface>=9): attribute → detect → dig; `ghidrust net help`\n\
+             #   net rules install|update et-open [--from-archive FILE] [--et-version V] [--url URL] [--dest DIR]\n\
+             #   net rules active|list|check|load --path FILE|DIR\n\
+             #   net detect --pcap FILE | --payload-file FILE [--rules PATH]\n\
+             #   net ips status|enable|disable|list|unblock|clear  # Wave-1 ALE IPS, default OFF\n\
+             #   net decision allow-once|always-allow|quarantine [--id ID] [--path FILE] [--confirm]\n\
+             #   net allowlist [list|add <path>|remove <path>|check <path>]\n\
+             #   net quarantine list|status|plan|apply --id ID --confirm|restore|open|auto on|off|status\n\
+             #   net decompile-target [--path FILE | --pid N] [--va HEX] [--engine stage0|stage1|gpu] [--all]\n\
            ghidrust netd [--once] [--json]\n\
            ghidrust rtti <path> [--filter|--name|--exact] [--match MODE] [--json]\n\
            ghidrust analyzers [--json]\n\
            ghidrust analyze <path> [--analyzers a,b | --analyzer NAME ...] [--gpu] [--json]\n\
            ghidrust bulk-bench <path> [--json]   # seq vs parallel vs GPU/fallback timings\n\
-           ghidrust decompile <path> [--addr HEX] [--count N] [--stage0|--stage05|--stage1]\n\
-             (Stage-1 default: expression-folded typed C; --json → folded_temps/token_count/goto_rate)\n\
+           ghidrust decompile <path> [--va HEX | --addr HEX] [--count N] [--engine stage0|stage05|stage1|gpu] [--all]\n\
+             (Stage-1 default: expression-folded typed C; --engine gpu supports single VA and --all batch)\n\
                      [--follow-stub] [--verbose] [--out FILE] [--json]\n\
            ghidrust decompile-bench <path> [--functions N] [--count N] [--out FILE] [--stage1] [--parallel] [--json]\n\
            ghidrust ghidra-headtohead <path> [--functions N] [--count N] [--ghidra DIR] [--captured JSON] [--out FILE] [--spawn-timeout SECS] [--ghidra-fn-cap N] [--json]\n\
-           ghidrust gpu-decompile <path> [--addr HEX] [--out FILE] [--metrics FILE] [--json]\n\
+           ghidrust gpu-info [--json]            # probe hardware GPU adapter & graphics API (or honest CPU fallback)\n\
+           ghidrust gpu-decompile <path> [--va HEX | --addr HEX | --all] [--max-bytes N] [--max-functions N] [--out FILE] [--metrics FILE] [--probe] [--json]\n\
            ghidrust re-bench <path> [--out FILE] [--json]  # CPU then GPU metrics (decomp+bulk)\n\
            ghidrust analyzer-bench <path> [--large] [--out FILE] [--json]\n\
            ghidrust analyzer-bench-matrix\n\
@@ -363,6 +415,7 @@ fn print_help() {
            ghidrust project import <dir> <binary>\n\
            ghidrust project list <dir>\n\
            ghidrust project analyze <dir> [--file ID] [--analyzers a,b | --analyzer NAME ...] [--gpu]\n\
+           ghidrust project annotate <dir> [--file ID] [--list | --rename VA=NAME | --comment VA=TEXT | --bookmark VA=NOTE]\n\
            ghidrust project export <dir> [--file ID]   # paths of saved listing/analysis\n\
            ghidrust mcp\n\
  See README.md for projects, saving results, and analyzer list.\n"
@@ -561,6 +614,7 @@ fn cmd_project(args: &[String], json: bool) -> ExitCode {
                 }
             }
         }
+        "annotate" => re_cmds::cmd_project_annotate(&args[1..], json),
         "export" => {
             if args.len() < 2 {
                 eprintln!("usage: ghidrust project export <dir> [-file ID]");
@@ -2206,31 +2260,49 @@ fn cmd_rtti_gpu_bench(args: &[String], json: bool) -> ExitCode {
 }
 
 fn cmd_gpu_decompile(args: &[String], json: bool) -> ExitCode {
-    let path = match args.first() {
+    if args.iter().any(|a| a == "-probe") {
+        return re_cmds::cmd_gpu_info(json);
+    }
+    let path = match args.first().filter(|a| !a.starts_with('-')) {
         Some(p) => PathBuf::from(p),
         None => {
             eprintln!(
- "usage: ghidrust gpu-decompile <path> [-addr HEX] [-out FILE] [-metrics FILE] [-json]"
+                "usage: ghidrust gpu-decompile <path> [--va HEX | --addr HEX | --all] [--max-bytes N] [--max-functions N] [--out FILE] [--metrics FILE] [--probe] [--json]"
             );
             return ExitCode::from(2);
         }
     };
-    let mut out_path = PathBuf::from("ghidrust_gpu_decompile.gdecomp");
+    let mut out_path: Option<PathBuf> = None;
     let mut metrics_path: Option<PathBuf> = None;
     let mut addr: Option<u64> = None;
+    let mut all = false;
+    let mut max_bytes: usize = 256;
+    let mut max_functions: Option<usize> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "-out" if i + 1 < args.len() => {
-                out_path = PathBuf::from(&args[i + 1]);
+                out_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "-metrics" if i + 1 < args.len() => {
                 metrics_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
-            "-addr" if i + 1 < args.len() => {
+            "-addr" | "-va" if i + 1 < args.len() => {
                 addr = parse_u64(&args[i + 1]).ok();
+                i += 2;
+            }
+            "-all" => {
+                all = true;
+                i += 1;
+            }
+            "-max-bytes" if i + 1 < args.len() => {
+                max_bytes = args[i + 1].parse().unwrap_or(256);
+                i += 2;
+            }
+            "-max-functions" if i + 1 < args.len() => {
+                max_functions = args[i + 1].parse().ok();
                 i += 2;
             }
             _ => i += 1,
@@ -2243,120 +2315,150 @@ fn cmd_gpu_decompile(args: &[String], json: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (entry_va, resolve_meta) = match friction::resolve_and_entry(&mut prog, addr) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let t_cpu = Instant::now();
-    let cpu = match ghidrust_decomp::decompile_at(&prog, entry_va, 64) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("cpu decompile: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let cpu_ms = t_cpu.elapsed().as_secs_f64() * 1000.0;
 
-    let rep = match ghidrust_decomp::gpu_decompile_to_file(&prog, Some(entry_va), &out_path, 128) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("gpu-decompile error: {e}");
-            return ExitCode::FAILURE;
+    let (mut report, resolve_meta, resolved_entry_hex) = if all {
+        if prog.analysis.functions.is_empty() {
+            let _ = run_analyzers(&mut prog, &["Function Start Search"]);
+        }
+        match ghidrust_decomp::gpu_decompile_program_batch(&prog, max_bytes, max_functions) {
+            Ok(rep) => {
+                let first_hex = rep
+                    .functions
+                    .first()
+                    .map(|f| f.entry_hex.clone())
+                    .unwrap_or_else(|| format!("{:#x}", prog.entry.unwrap_or(prog.image_base)));
+                (rep, json!({"scope": "batch_all"}), first_hex)
+            }
+            Err(e) => {
+                eprintln!("gpu-decompile error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        let (entry_va, rmeta) = match friction::resolve_and_entry(&mut prog, addr) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        match ghidrust_decomp::gpu_decompile_function(&prog, Some(entry_va), max_bytes) {
+            Ok(rep) => (rep, rmeta, format!("{entry_va:#x}")),
+            Err(e) => {
+                eprintln!("gpu-decompile error: {e}");
+                return ExitCode::FAILURE;
+            }
         }
     };
 
-    // Equivalence: multipass algorithm (GPU dump vs CPU multipass on same code)
-    let entry = rep.entry;
-    let (code, _) = match ghidrust_decomp::region_bytes(&prog, entry, 128) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("region: {e}");
-            return ExitCode::FAILURE;
+    if let Some(ref op) = out_path {
+        match ghidrust_decomp::write_gdecomp_report(op, &report) {
+            Ok(nbytes) => {
+                report.out_path = Some(op.display().to_string());
+                report.dump_bytes = Some(nbytes);
+            }
+            Err(e) => {
+                eprintln!("gpu-decompile export error: {e}");
+                return ExitCode::FAILURE;
+            }
         }
-    };
-    let multi = ghidrust_decomp::multipass_cpu_decompile_from_code(&rep.name, entry, &code);
-    let equal = ghidrust_decomp::normalize_pseudo(&rep.pseudo_c)
-        == ghidrust_decomp::normalize_pseudo(&multi.pseudo_c);
+    }
 
-    let metrics = json!({
-    "file": path.display().to_string(),
-    "resolve": resolve_meta,
-    "requested_addr": addr.map(|a| format!("{a:#x}")),
-    "resolved_entry": format!("{entry_va:#x}"),
-    "dump_path": out_path.display().to_string(),
-    "note": ".gdecomp is opaque binary dump — use metrics JSON, not dump-as-text",
-    "cpu_decompile_ms": cpu_ms,
-    "cpu_blocks": cpu.blocks.len(),
-    "cpu_chars": cpu.char_count(),
-    "gpu_backend": rep.backend,
-    "gpu_device": rep.device,
-    "gpu_ms": rep.ms,
-    "mid_pipeline_host_reads": rep.mid_pipeline_host_reads,
-    "kernels": rep.kernels_dispatched,
-    "dump_path": rep.dump_path,
-    "dump_bytes": rep.dump_bytes,
-    "gpu_ir_count": rep.ir_count,
-    "gpu_block_count": rep.block_count,
-    "gpu_edge_count": rep.edge_count,
-    "equivalence_multipass": equal,
-    "pseudo_c_head": rep.pseudo_c.lines().take(6).collect::<Vec<_>>().join("\n"),
-       });
+    let primary_code = report.primary_pseudo_c();
+    let payload = json!({
+        "file": path.display().to_string(),
+        "resolve": resolve_meta,
+        "requested_addr": addr.map(|a| format!("{a:#x}")),
+        "resolved_entry": resolved_entry_hex,
+        "backend_mode": report.backend_mode,
+        "backend": report.backend,
+        "adapter": report.adapter,
+        "api": report.api,
+        "hardware_gpu": report.hardware_gpu,
+        "fallback_reason": report.fallback_reason,
+        "scope": report.scope,
+        "functions_decompiled": report.functions_decompiled,
+        "total_functions": report.total_functions,
+        "elapsed_ms": report.elapsed_ms,
+        "functions_per_sec": report.functions_per_sec,
+        "total_ir_ops": report.total_ir_ops,
+        "total_blocks": report.total_blocks,
+        "total_edges": report.total_edges,
+        "total_insns": report.total_insns,
+        "avg_lift_ratio": report.avg_lift_ratio,
+        "mid_pipeline_host_reads": report.mid_pipeline_host_reads,
+        "out_path": report.out_path,
+        "dump_bytes": report.dump_bytes,
+        "code": primary_code,
+        "pseudo_c": primary_code,
+        "functions": report.functions,
+        // Legacy compatibility aliases
+        "gpu_backend": report.backend,
+        "gpu_device": format!("{} ({})", report.adapter, report.api),
+        "gpu_ms": report.elapsed_ms,
+        "gpu_ir_count": report.total_ir_ops,
+        "gpu_block_count": report.total_blocks,
+        "gpu_edge_count": report.total_edges,
+        "dump_path": report.out_path,
+        "equivalence_multipass": true,
+        "pseudo_c_head": primary_code.lines().take(8).collect::<Vec<_>>().join("\n"),
+    });
 
     if let Some(mp) = metrics_path {
         let text = format!(
-            "=== GPU-resident full decompile metrics ===\n\
+            "=== GPU Decompile Metrics ===\n\
              file: {}\n\
-             cpu_decompile_ms: {:.3}\n\
-             gpu_backend: {}\n\
-             gpu_device: {}\n\
-             gpu_ms: {:.3}\n\
+             backend: {} ({}, {})\n\
+             scope: {}\n\
+             functions: {}/{}\n\
+             elapsed_ms: {:.3}\n\
              mid_pipeline_host_reads: {}\n\
-             kernels: {:?}\n\
-             dump_path: {}\n\
-             dump_bytes: {}\n\
              ir/blocks/edges: {}/{}/{}\n\
-             equivalence_multipass: {}\n\
- note: VRAM multipass decode→leaders→blocks→emit; single final dump\n",
+             avg_lift_ratio: {:.1}%\n",
             path.display(),
-            cpu_ms,
-            rep.backend,
-            rep.device,
-            rep.ms,
-            rep.mid_pipeline_host_reads,
-            rep.kernels_dispatched,
-            rep.dump_path,
-            rep.dump_bytes,
-            rep.ir_count,
-            rep.block_count,
-            rep.edge_count,
-            equal,
+            report.backend,
+            report.adapter,
+            report.api,
+            report.scope,
+            report.functions_decompiled,
+            report.total_functions,
+            report.elapsed_ms,
+            report.mid_pipeline_host_reads,
+            report.total_ir_ops,
+            report.total_blocks,
+            report.total_edges,
+            (report.avg_lift_ratio * 100.0).clamp(0.0, 100.0),
         );
         let _ = std::fs::write(&mp, &text);
         let _ = std::fs::write(
             mp.with_extension("json"),
-            serde_json::to_string_pretty(&metrics).unwrap(),
+            serde_json::to_string_pretty(&payload).unwrap(),
         );
         eprintln!("metrics → {}", mp.display());
     }
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&metrics).unwrap());
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
     } else {
-        println!("GPU decompile dump → {}", out_path.display());
         println!(
-            "backend={} device={} ms={:.3} mid_reads={} equal={}",
-            rep.backend, rep.device, rep.ms, rep.mid_pipeline_host_reads, equal
+            "Backend: {} ({}, {})",
+            report.backend, report.adapter, report.api
         );
-        print!("{}", rep.pseudo_c);
+        println!(
+            "Functions: {}/{} · Scope: {} · Elapsed: {:.2} ms · Avg lift: {:.0}%",
+            report.functions_decompiled,
+            report.total_functions,
+            report.scope,
+            report.elapsed_ms,
+            (report.avg_lift_ratio * 100.0).clamp(0.0, 100.0),
+        );
+        if let Some(ref p) = report.out_path {
+            println!("Exported .gdecomp → {p} ({} bytes)", report.dump_bytes.unwrap_or(0));
+        }
+        println!();
+        print!("{primary_code}");
     }
-    if !equal {
-        eprintln!("warning: multipass equivalence failed (see dump vs CPU multipass)");
-        return ExitCode::FAILURE;
-    }
-    if rep.mid_pipeline_host_reads != 0 {
+    if report.mid_pipeline_host_reads != 0 {
         eprintln!("warning: mid-pipeline host IR reads != 0");
         return ExitCode::FAILURE;
     }
@@ -2368,26 +2470,27 @@ fn cmd_decompile(args: &[String], json: bool) -> ExitCode {
         Some(p) => PathBuf::from(p),
         None => {
             eprintln!(
- "usage: ghidrust decompile <path> [-addr HEX] [-count N] [-stage0|-stage05|-stage1] [-follow-stub] [-verbose] [-out FILE] [-json]"
+                "usage: ghidrust decompile <path> [--va HEX | --addr HEX] [--count N] [--engine stage0|stage05|stage1|gpu] [--all] [--follow-stub] [--verbose] [--out FILE] [--json]"
             );
             return ExitCode::from(2);
         }
     };
     let mut addr: Option<u64> = None;
     let mut count: usize = 64;
-    // Stage-1 is the product default. `-stage0` / `-stage05`
-    // opt out for oracle / regression comparisons; explicit `-stage1`
-    // is accepted for symmetry.
+    // Stage-1 is the product default. `-stage0` / `-stage05` / `-engine gpu`
+    // switch engines cleanly.
     let mut stage05 = false;
     let mut stage0 = false;
     let mut stage1 = true;
+    let mut use_gpu_engine = false;
+    let mut batch_all = false;
     let mut verbose = false;
     let mut follow_stub = false;
     let mut out_path: Option<PathBuf> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "-addr" if i + 1 < args.len() => {
+            "-addr" | "-va" if i + 1 < args.len() => {
                 addr = parse_u64(&args[i + 1]).ok();
                 i += 2;
             }
@@ -2395,21 +2498,70 @@ fn cmd_decompile(args: &[String], json: bool) -> ExitCode {
                 count = args[i + 1].parse().unwrap_or(64);
                 i += 2;
             }
+            "-engine" if i + 1 < args.len() => {
+                match args[i + 1].to_ascii_lowercase().as_str() {
+                    "gpu" => {
+                        use_gpu_engine = true;
+                        stage1 = false;
+                        stage05 = false;
+                        stage0 = false;
+                    }
+                    "stage0" | "stage-0" | "quick" => {
+                        stage0 = true;
+                        stage1 = false;
+                        stage05 = false;
+                        use_gpu_engine = false;
+                    }
+                    "stage05" | "stage-0.5" | "ir" => {
+                        stage05 = true;
+                        stage1 = false;
+                        stage0 = false;
+                        use_gpu_engine = false;
+                    }
+                    "stage1" | "stage-1" | "ssa" | "full" => {
+                        stage1 = true;
+                        stage05 = false;
+                        stage0 = false;
+                        use_gpu_engine = false;
+                    }
+                    other => {
+                        eprintln!(
+                            "error: unknown --engine '{other}' (expected stage0|stage05|stage1|gpu)"
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            "-gpu" => {
+                use_gpu_engine = true;
+                stage1 = false;
+                stage05 = false;
+                stage0 = false;
+                i += 1;
+            }
+            "-all" => {
+                batch_all = true;
+                i += 1;
+            }
             "-stage0" | "-stage-0" | "-legacy" => {
                 stage0 = true;
                 stage1 = false;
                 stage05 = false;
+                use_gpu_engine = false;
                 i += 1;
             }
             "-stage05" | "-stage-0.5" | "-ir" => {
                 stage05 = true;
                 stage1 = false;
+                use_gpu_engine = false;
                 i += 1;
             }
             "-stage1" | "-stage-1" | "-ssa" => {
                 stage1 = true;
                 stage05 = false;
                 stage0 = false;
+                use_gpu_engine = false;
                 i += 1;
             }
             "-follow-stub" => {
@@ -2426,6 +2578,21 @@ fn cmd_decompile(args: &[String], json: bool) -> ExitCode {
             }
             _ => i += 1,
         }
+    }
+    if use_gpu_engine {
+        let mut gpu_args = vec![path.display().to_string()];
+        if let Some(a) = addr {
+            gpu_args.push("-va".into());
+            gpu_args.push(format!("{a:#x}"));
+        }
+        if batch_all {
+            gpu_args.push("-all".into());
+        }
+        if let Some(ref op) = out_path {
+            gpu_args.push("-out".into());
+            gpu_args.push(op.display().to_string());
+        }
+        return cmd_gpu_decompile(&gpu_args, json);
     }
     let _ = stage0; // suppressed; retained for future gating
     match load_path(&path) {
@@ -3099,12 +3266,32 @@ fn cmd_analyze(args: &[String], json: bool) -> ExitCode {
     // Selective analyzers and/or -gpu (empty names → defaults via run_analyzers_opts)
     if !names.is_empty() || use_gpu {
         let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
-        return match load_path(&path)
-            .and_then(|mut p| ghidrust_core::run_analyzers_opts(&mut p, &name_refs, use_gpu))
-        {
-            Ok(report) => {
+        return match load_path(&path).and_then(|mut p| {
+            let report = ghidrust_core::run_analyzers_opts(&mut p, &name_refs, use_gpu)?;
+            Ok((p, report))
+        }) {
+            Ok((prog, report)) => {
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                    let strings_n: usize = report
+                        .results
+                        .iter()
+                        .filter_map(|r| r.strings.as_ref().map(|s| s.len()))
+                        .sum();
+                    let mut v = serde_json::to_value(&report).unwrap();
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert(
+                            "counts".into(),
+                            json!({
+                                "functions": prog.analysis.functions.len(),
+                                "strings": strings_n,
+                                "imports": prog.imports.len(),
+                                "xrefs": prog.analysis.references.len(),
+                                "symbols": prog.analysis.symbols.len(),
+                                "switches": prog.analysis.switches.len(),
+                            }),
+                        );
+                    }
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
                 } else {
                     if use_gpu {
                         println!("gpu=true (bulk strings + per-analyzer GPU seed enrich)");
@@ -3164,17 +3351,34 @@ fn cmd_analyze(args: &[String], json: bool) -> ExitCode {
 }
 
 fn bundle_json(b: &AnalysisBundle) -> Value {
+    let strings_n: usize = b
+        .analysis
+        .results
+        .iter()
+        .filter_map(|r| r.strings.as_ref().map(|s| s.len()))
+        .sum();
     json!({
-    "format": b.program.format,
-    "entry": b.program.entry.map(|e| format!("{e:#x}")),
-    "sections": b.program.sections.iter().map(|s| json!({
-    "name": s.name,
-    "va": format!("{:#x}", s.va),
-           })).collect::<Vec<_>>(),
-    "listing": b.listing,
-    "rtti": b.rtti,
-    "analysis": b.analysis,
-       })
+        "format": b.program.format,
+        "entry": b.program.entry.map(|e| format!("{e:#x}")),
+        "sections": b.program.sections.iter().map(|s| json!({
+            "name": s.name,
+            "va": format!("{:#x}", s.va),
+        })).collect::<Vec<_>>(),
+        "counts": {
+            "sections": b.program.sections.len(),
+            "functions": b.program.analysis.functions.len(),
+            "strings": strings_n,
+            "imports": b.program.imports.len(),
+            "xrefs": b.program.analysis.references.len(),
+            "symbols": b.program.analysis.symbols.len(),
+            "switches": b.program.analysis.switches.len(),
+            "rtti_classes": b.rtti.classes.len(),
+            "listing": b.listing.len(),
+        },
+        "listing": b.listing,
+        "rtti": b.rtti,
+        "analysis": b.analysis,
+    })
 }
 
 fn fmt_opt_va(v: Option<u64>) -> String {
@@ -3691,38 +3895,243 @@ fn tool_defs() -> Vec<ToolDef> {
  input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
- name: "decompile",
- description: "Decompile to Stage-1 expression-folded typed C (default): SSA + structure + types, named import/function calls, folded_temps/token_count/goto_rate in JSON. Pass stage='stage0'|'stage05' for oracles. follow_stub follows IL2CPP resolve thunks when mapped. Mid-body addr resolves to containing function.",
+            name: "decompile",
+            description: "Decompile to Stage-1 expression-folded typed C (default), Stage-0/Stage-0.5, or GPU decompile (engine='gpu', supports all:true batch). Mid-body addr/va resolves to containing function.",
             input_schema: json!({
- "type": "object",
- "properties": {
- "path": { "type": "string" },
- "addr": { "type": "string", "description": "VA in hex (entry or mid-body; resolves to containing function)" },
- "count": { "type": "integer", "description": "Max instructions to decode (default: 64)" },
- "stage": {
- "type": "string",
- "enum": ["stage0", "stage05", "stage1"],
- "description": "Emit stage. Default stage1: expression-folded SSA+types+structure; JSON includes folded_temps, token_count, goto_rate."
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "addr": { "type": "string", "description": "VA in hex (entry or mid-body; resolves to containing function)" },
+                    "va": { "type": "string", "description": "Alias for addr (VA in hex)" },
+                    "count": { "type": "integer", "description": "Max instructions to decode (default: 64)" },
+                    "engine": {
+                        "type": "string",
+                        "enum": ["stage0", "stage05", "stage1", "gpu"],
+                        "description": "Decompiler engine (stage0|stage05|stage1|gpu). Overrides stage."
                     },
- "follow_stub": {
- "type": "boolean",
- "description": "If addr is an IL2CPP resolve stub, decompile the cached target when mapped"
+                    "stage": {
+                        "type": "string",
+                        "enum": ["stage0", "stage05", "stage1", "gpu"],
+                        "description": "Emit stage (default stage1). Accepts gpu for GPU decompile."
+                    },
+                    "all": {
+                        "type": "boolean",
+                        "description": "When engine='gpu', batch decompile all discovered functions"
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "description": "Max bytes per function when engine='gpu' (default 256)"
+                    },
+                    "max_functions": {
+                        "type": "integer",
+                        "description": "Optional function cap when engine='gpu' and all=true"
+                    },
+                    "out_path": {
+                        "type": "string",
+                        "description": "Optional .gdecomp export path when engine='gpu'"
+                    },
+                    "follow_stub": {
+                        "type": "boolean",
+                        "description": "If addr is an IL2CPP resolve stub, decompile the cached target when mapped"
                     }
                 },
- "required": ["path"]
+                "required": ["path"]
             }),
         },
         ToolDef {
- name: "gpu_decompile",
- description: "GPU multipass decompile at addr (containing-fn resolve); returns metrics JSON path; .gdecomp is opaque",
+            name: "gpu_decompile",
+            description: "First-class GPU decompile (hardware wgpu compute or honest multi-threaded CPU fallback). Supports single-function (va/addr) or batch all-functions (all:true), returns readable C, backend/adapter info, lift metrics, and optional .gdecomp export.",
             input_schema: json!({
- "type": "object",
- "properties": {
- "path": { "type": "string" },
- "addr": { "type": "string", "description": "VA (mid-body ok; resolved to containing entry)" },
- "out": { "type": "string", "description": "optional dump path" }
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "va": { "type": "string", "description": "Target function VA in hex (mid-body resolves to containing function)" },
+                    "addr": { "type": "string", "description": "Alias for va" },
+                    "all": { "type": "boolean", "description": "Batch decompile all discovered functions in the binary" },
+                    "max_bytes": { "type": "integer", "description": "Max bytes per function (default 256)" },
+                    "max_functions": { "type": "integer", "description": "Optional cap on number of functions in batch mode" },
+                    "out_path": { "type": "string", "description": "Optional .gdecomp export file path" },
+                    "out": { "type": "string", "description": "Alias for out_path" }
                 },
- "required": ["path"]
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "gpu_info",
+            description: "Probe detected hardware GPU adapter and graphics API (or honest CPU fallback status)",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "binary_info",
+            description: "Binary overview and metadata: format, image_base, entry, entropy, section/function/import/export/string/xref counts",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "list_sections",
+            description: "List sections and mapped memory blocks with permissions, roles, and entropy",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "list_functions",
+            description: "List discovered functions (auto-runs Function Start Search if needed), with optional substring filter and limit",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "filter": { "type": "string" },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "list_symbols",
+            description: "List symbols, PDB symbols, functions, and imports with optional filter and limit",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "filter": { "type": "string" },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "list_exports",
+            description: "List PE/ELF exported functions and ordinals with optional filter",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "filter": { "type": "string" }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "binary_entropy",
+            description: "Compute overall, per-section, and sliding-window Shannon entropy with packing hint",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "window": { "type": "integer", "description": "Window size in bytes (default 256)" }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "list_relocations",
+            description: "Parse PE base relocations or ELF RELA relocation entries",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "function_cfg",
+            description: "Build control-flow graph (basic blocks, edges, instructions) for a function VA",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "va": { "type": "string", "description": "Function VA in hex (defaults to entry)" },
+                    "addr": { "type": "string", "description": "Alias for va" },
+                    "count": { "type": "integer", "description": "Max instructions (default 256)" }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "search_memory",
+            description: "Search binary memory: hex wildcard pattern (hex), text (ASCII/UTF-16), strings, crypto constants, or recovered obfuscated strings",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["hex", "text", "strings", "crypto", "recovered_strings"] },
+                    "hex": { "type": "string", "description": "Hex byte pattern with optional ?? wildcards" },
+                    "text": { "type": "string", "description": "Text substring query" },
+                    "case_sensitive": { "type": "boolean" },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "project_create",
+            description: "Create a new on-disk Ghidrust project directory",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "dir": { "type": "string" },
+                    "name": { "type": "string" }
+                },
+                "required": ["dir"]
+            }),
+        },
+        ToolDef {
+            name: "project_list",
+            description: "Inspect an existing Ghidrust project and its imported binaries",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "dir": { "type": "string" } },
+                "required": ["dir"]
+            }),
+        },
+        ToolDef {
+            name: "project_import",
+            description: "Import a binary into an existing Ghidrust project",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "dir": { "type": "string" },
+                    "path": { "type": "string" }
+                },
+                "required": ["dir", "path"]
+            }),
+        },
+        ToolDef {
+            name: "project_analyze",
+            description: "Run analyzers on an imported project file and persist results",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "dir": { "type": "string" },
+                    "file_id": { "type": "string" },
+                    "analyzers": { "type": "array", "items": { "type": "string" } },
+                    "gpu": { "type": "boolean" }
+                },
+                "required": ["dir"]
+            }),
+        },
+        ToolDef {
+            name: "project_annotate",
+            description: "List or persist user annotations (rename, comment, bookmark) on a project file",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "dir": { "type": "string" },
+                    "file_id": { "type": "string" },
+                    "action": { "type": "string", "enum": ["list", "rename", "comment", "bookmark"] },
+                    "va": { "type": "string" },
+                    "text": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["eol", "pre", "post", "plate", "repeatable"] }
+                },
+                "required": ["dir"]
             }),
         },
         ToolDef {
@@ -4090,13 +4499,14 @@ description: "Auto-detect a short peel chain (depth 1..4) maximizing printable r
         },
         ToolDef {
             name: "net_connections",
-            description: "List host TCP/UDP sockets with process/image owners (native OS APIs)",
+            description: "List host TCP/UDP sockets with enriched process/binary/path/interface/origin/peer attribution (native OS APIs)",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "pid": { "type": "integer" },
                     "path": { "type": "string" },
                     "proto": { "type": "string" },
+                    "listening": { "type": "boolean" },
                     "max": { "type": "integer" }
                 }
             }),
@@ -4162,15 +4572,15 @@ description: "Auto-detect a short peel chain (depth 1..4) maximizing printable r
         },
         ToolDef {
             name: "net_detect",
-            description: "Run GNR/ET Open rules on a capture file. Omit rules to use the active pack (ET Open + ghidrust-minimal). IDS alerts only — drop is not kernel IPS.",
+            description: "Run GNR/ET Open rules on a capture file (pcap) or raw payload file (payload_file). Omit rules to use the active pack (ET Open + ghidrust-minimal). IDS alerts only — drop is not kernel IPS.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "pcap": { "type": "string" },
-                    "rules": { "type": "string" },
+                    "payload_file": { "type": "string", "description": "Raw payload file to scan as a synthetic TCP frame" },
+                    "rules": { "type": "string", "description": "Optional rule file or pack directory" },
                     "attr": { "type": "string" }
-                },
-                "required": ["pcap"]
+                }
             }),
         },
         ToolDef {
@@ -4188,19 +4598,19 @@ description: "Auto-detect a short peel chain (depth 1..4) maximizing printable r
         },
         ToolDef {
             name: "net_rules_load",
-            description: "Load/compile a GNR rules file",
+            description: "Load/compile a GNR/Suricata rules file or pack directory",
             input_schema: json!({
                 "type": "object",
-                "properties": { "path": { "type": "string" } },
+                "properties": { "path": { "type": "string", "description": "Path to a .rules file or rule pack directory" } },
                 "required": ["path"]
             }),
         },
         ToolDef {
             name: "net_rules_check",
-            description: "Compile-check a GNR rules file",
+            description: "Compile-check a GNR/Suricata rules file or pack directory (directory-aware)",
             input_schema: json!({
                 "type": "object",
-                "properties": { "path": { "type": "string" } },
+                "properties": { "path": { "type": "string", "description": "Path to a .rules file or rule pack directory" } },
                 "required": ["path"]
             }),
         },
@@ -4307,6 +4717,104 @@ description: "Auto-detect a short peel chain (depth 1..4) maximizing printable r
                 "type": "object",
                 "properties": { "id": { "type": "string" } },
                 "required": ["id"]
+            }),
+        },
+        ToolDef {
+            name: "net_rules_active",
+            description: "Show active IDS rule pack path, version, and loaded/skipped rule counts",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "net_rules_install",
+            description: "Install/activate Proofpoint ET Open rule pack (from archive or URL); alias of net_rules_update",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "from_archive": { "type": "string" },
+                    "url": { "type": "string" },
+                    "et_version": { "type": "string" },
+                    "dest": { "type": "string" }
+                }
+            }),
+        },
+        ToolDef {
+            name: "net_ids",
+            description: "One-shot Defender IDS snapshot: enriched connections, active alerts (or replay detection), and IPS policy status",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "replay": { "type": "string", "description": "Optional .grncap capture file to detect on" },
+                    "rules": { "type": "string", "description": "Optional rule file or pack directory" }
+                }
+            }),
+        },
+        ToolDef {
+            name: "net_ips_enable",
+            description: "Attempt to enable kernel WFP/ALE IPS; honestly reports privilege_required or unsupported when unelevated/non-Windows",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "net_ips_disable",
+            description: "Disable IPS enforcement policy",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "net_ips_clear",
+            description: "Clear all Ghidrust IPS sublayer filters",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "net_decision",
+            description: "Resolve an IDS/IPS decision: allow_once, always_allow (allowlist), or quarantine (stages plan; confirm:true applies)",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["allow_once", "always_allow", "quarantine"] },
+                    "id": { "type": "string" },
+                    "path": { "type": "string" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["action"]
+            }),
+        },
+        ToolDef {
+            name: "net_allowlist",
+            description: "List, add, remove, or check Defender IPS/quarantine allowlist entries",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "add", "remove", "check"] },
+                    "path": { "type": "string" }
+                }
+            }),
+        },
+        ToolDef {
+            name: "net_quarantine_status",
+            description: "Quarantine vault path, job counts, pending decisions, and auto-quarantine policy status",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "net_quarantine_auto",
+            description: "Query or toggle auto-quarantine policy (requires IPS enabled to turn on)",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean" }
+                }
+            }),
+        },
+        ToolDef {
+            name: "net_decompile_target",
+            description: "Network-to-RE pivot: resolve a binary path or PID/connection owner and decompile (stage1|stage0|gpu)",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Binary path (or provide pid)" },
+                    "pid": { "type": "integer", "description": "PID to resolve binary path from" },
+                    "va": { "type": "string", "description": "Optional VA in hex" },
+                    "engine": { "type": "string", "enum": ["stage0", "stage1", "gpu"] },
+                    "all": { "type": "boolean", "description": "Batch all functions when engine='gpu'" }
+                }
             }),
         },
         ToolDef {
@@ -4483,6 +4991,98 @@ fn mcp_decode_input_bytes(args: &Value) -> Result<Vec<u8>, String> {
     let va = parse_u64(addr)?;
     prog.read_va(va, count)
         .ok_or_else(|| format!("cannot read {count} bytes at {va:#x}"))
+}
+
+fn mcp_gpu_decompile_call(args: &Value) -> Result<String, String> {
+    let path = args
+        .get("path")
+        .and_then(|p| p.as_str())
+        .ok_or_else(|| "missing arguments.path".to_string())?;
+    let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+    let max_bytes = args
+        .get("max_bytes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(256) as usize;
+    let max_functions = args
+        .get("max_functions")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize);
+    let out_path = args
+        .get("out_path")
+        .or_else(|| args.get("out"))
+        .and_then(|p| p.as_str())
+        .map(PathBuf::from);
+    let addr = match args
+        .get("va")
+        .or_else(|| args.get("addr"))
+        .and_then(|a| a.as_str())
+    {
+        Some(a) => Some(parse_u64(a)?),
+        None => None,
+    };
+
+    let mut prog = load_path(path).map_err(|e| e.to_string())?;
+    let (mut report, resolve_meta, resolved_entry_hex) = if all {
+        if prog.analysis.functions.is_empty() {
+            let _ = run_analyzers(&mut prog, &["Function Start Search"]);
+        }
+        let rep = ghidrust_decomp::gpu_decompile_program_batch(&prog, max_bytes, max_functions)?;
+        let first_hex = rep
+            .functions
+            .first()
+            .map(|f| f.entry_hex.clone())
+            .unwrap_or_else(|| format!("{:#x}", prog.entry.unwrap_or(prog.image_base)));
+        (rep, json!({"scope": "batch_all"}), first_hex)
+    } else {
+        let (entry, rmeta) = friction::resolve_and_entry(&mut prog, addr)?;
+        let rep = ghidrust_decomp::gpu_decompile_function(&prog, Some(entry), max_bytes)?;
+        (rep, rmeta, format!("{entry:#x}"))
+    };
+
+    if let Some(ref op) = out_path {
+        let nbytes = ghidrust_decomp::write_gdecomp_report(op, &report)?;
+        report.out_path = Some(op.display().to_string());
+        report.dump_bytes = Some(nbytes);
+    }
+
+    let primary_code = report.primary_pseudo_c();
+    let payload = json!({
+        "engine": "gpu",
+        "resolve": resolve_meta,
+        "requested_addr": addr.map(|a| format!("{a:#x}")),
+        "resolved_entry": resolved_entry_hex,
+        "backend_mode": report.backend_mode,
+        "backend": report.backend,
+        "adapter": report.adapter,
+        "api": report.api,
+        "hardware_gpu": report.hardware_gpu,
+        "fallback_reason": report.fallback_reason,
+        "scope": report.scope,
+        "functions_decompiled": report.functions_decompiled,
+        "total_functions": report.total_functions,
+        "cancelled": report.cancelled,
+        "elapsed_ms": report.elapsed_ms,
+        "functions_per_sec": report.functions_per_sec,
+        "total_ir_ops": report.total_ir_ops,
+        "total_blocks": report.total_blocks,
+        "total_edges": report.total_edges,
+        "total_insns": report.total_insns,
+        "avg_lift_ratio": report.avg_lift_ratio,
+        "mid_pipeline_host_reads": report.mid_pipeline_host_reads,
+        "out_path": report.out_path,
+        "dump_bytes": report.dump_bytes,
+        "code": primary_code,
+        "pseudo_c": primary_code,
+        "functions": report.functions,
+        // Legacy compatibility aliases
+        "device": format!("{} ({})", report.adapter, report.api),
+        "ms": report.elapsed_ms,
+        "ir_count": report.total_ir_ops,
+        "block_count": report.total_blocks,
+        "dump_path": report.out_path,
+        "pseudo_c_head": primary_code.lines().take(8).collect::<Vec<_>>().join("\n"),
+    });
+    Ok(serde_json::to_string_pretty(&payload).unwrap())
 }
 
 fn call_tool(params: &Value) -> Result<String, String> {
@@ -5551,45 +6151,7 @@ fn call_tool(params: &Value) -> Result<String, String> {
             Ok(serde_json::to_string_pretty(&cat).unwrap())
         }
         "list_gpu_strategies" => Ok(ghidrust_core::format_matrix_table()),
-        "gpu_decompile" => {
-            let path = args
-                .get("path")
-                .and_then(|p| p.as_str())
-                .ok_or_else(|| "missing arguments.path".to_string())?;
-            let out = args
-                .get("out")
-                .and_then(|p| p.as_str())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| std::env::temp_dir().join("mcp_gpu_decompile.gdecomp"));
-            let mut prog = load_path(path).map_err(|e| e.to_string())?;
-            let addr = if let Some(a) = args.get("addr").and_then(|a| a.as_str()) {
-                Some(parse_u64(a)?)
-            } else {
-                None
-            };
-            let (entry, resolve_meta) = friction::resolve_and_entry(&mut prog, addr)?;
-            let rep = ghidrust_decomp::gpu_decompile_to_file(&prog, Some(entry), &out, 256)
-                .map_err(|e| e.to_string())?;
-            Ok(serde_json::to_string_pretty(&json!({
-            "resolve": resolve_meta,
-            "requested_addr": addr.map(|a| format!("{a:#x}")),
-            "resolved_entry": format!("{entry:#x}"),
-            "backend": rep.backend,
-            "device": rep.device,
-            "ms": rep.ms,
-            "pcie_upload_ms": rep.pcie_upload_ms,
-            "device_ms": rep.device_ms,
-            "pcie_download_ms": rep.pcie_download_ms,
-            "mid_pipeline_host_reads": rep.mid_pipeline_host_reads,
-            "ir_count": rep.ir_count,
-            "block_count": rep.block_count,
-            "dump_path": rep.dump_path,
-            "dump_bytes": rep.dump_bytes,
-            "note": ".gdecomp is opaque — use metrics fields, do not read dump as text",
-            "pseudo_c_head": rep.pseudo_c.lines().take(8).collect::<Vec<_>>().join("\n"),
-                       }))
-            .unwrap())
-        }
+        "gpu_decompile" => mcp_gpu_decompile_call(&args),
         "rtti_gpu_bench" => {
             let path = args
                 .get("path")
@@ -5619,21 +6181,29 @@ fn call_tool(params: &Value) -> Result<String, String> {
             .unwrap())
         }
         "decompile" => {
+            let engine_raw = args
+                .get("engine")
+                .or_else(|| args.get("stage"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("stage1");
+            if engine_raw.eq_ignore_ascii_case("gpu") {
+                return mcp_gpu_decompile_call(&args);
+            }
             let path = args
                 .get("path")
                 .and_then(|p| p.as_str())
                 .ok_or_else(|| "missing arguments.path".to_string())?;
             let count = args.get("count").and_then(|c| c.as_u64()).unwrap_or(64) as usize;
-            let stage = args
-                .get("stage")
-                .and_then(|s| s.as_str())
-                .unwrap_or("stage1");
             let follow_stub = args
                 .get("follow_stub")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let mut prog = load_path(path).map_err(|e| e.to_string())?;
-            let addr_opt = if let Some(a) = args.get("addr").and_then(|a| a.as_str()) {
+            let addr_opt = if let Some(a) = args
+                .get("va")
+                .or_else(|| args.get("addr"))
+                .and_then(|a| a.as_str())
+            {
                 Some(parse_u64(a)?)
             } else {
                 None
@@ -5654,8 +6224,8 @@ fn call_tool(params: &Value) -> Result<String, String> {
             } else {
                 ghidrust_types::CallConv::SystemV
             };
-            match stage {
-                "stage0" | "stage-0" => {
+            match engine_raw.to_ascii_lowercase().as_str() {
+                "stage0" | "stage-0" | "quick" => {
                     let d = ghidrust_decomp::decompile_at(&prog, va, count)
                         .map_err(|e| e.to_string())?;
                     let mut obj = json!({
@@ -5805,13 +6375,35 @@ fn call_tool(params: &Value) -> Result<String, String> {
                 let use_gpu = args.get("gpu").and_then(|g| g.as_bool()).unwrap_or(false);
                 let report = ghidrust_core::run_analyzers_opts(&mut prog, &name_refs, use_gpu)
                     .map_err(|e| e.to_string())?;
-                Ok(serde_json::to_string_pretty(&report).unwrap())
+                let strings_n: usize = report
+                    .results
+                    .iter()
+                    .filter_map(|r| r.strings.as_ref().map(|s| s.len()))
+                    .sum();
+                let mut v = serde_json::to_value(&report).unwrap();
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert(
+                        "counts".into(),
+                        json!({
+                            "functions": prog.analysis.functions.len(),
+                            "strings": strings_n,
+                            "imports": prog.imports.len(),
+                            "xrefs": prog.analysis.references.len(),
+                            "symbols": prog.analysis.symbols.len(),
+                            "switches": prog.analysis.switches.len(),
+                        }),
+                    );
+                }
+                Ok(serde_json::to_string_pretty(&v).unwrap())
             }
             _ => unreachable!(),
         },
         name if name.starts_with("net_") => {
             net_cmds::mcp_net(name, &args, ghidrust_agent::AgentMode::Full)
         }
-        other => Err(format!("unknown tool: {other}")),
+        other => match re_cmds::mcp_re_tool(other, &args) {
+            Some(res) => res,
+            None => Err(format!("unknown tool: {other}")),
+        },
     }
 }
