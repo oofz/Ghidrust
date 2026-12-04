@@ -381,7 +381,7 @@ mod tests {
                 "OS enum must surface real adapters, got {os_only:?}"
             );
         } else {
-            // Enum failed — live open must be fail-closed, not live_stub success.
+            // Enum failed - live open must be fail-closed, not live_stub success.
             let err = crate::open_live(None).unwrap_err();
             assert!(err.code == "privilege_required" || err.code == "backend_unavailable");
         }

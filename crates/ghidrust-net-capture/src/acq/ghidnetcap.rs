@@ -103,7 +103,7 @@ impl CaptureBackend for GhidnetcapBackend {
     }
 }
 
-// Trait uses Frame — alias to keep this file compiling against CaptureBackend.
+// Trait uses Frame - alias to keep this file compiling against CaptureBackend.
 use ghidrust_net_flow::Frame as FrameWrap;
 
 impl GhidnetcapBackend {
@@ -756,7 +756,7 @@ mod win {
                 if ok == 0 {
                     let e = GetLastError();
                     if e == 997 || e == 0 || e == 234 {
-                        // pending / EOF-ish — no frames this poll
+                        // pending / EOF-ish - no frames this poll
                         return Ok(out);
                     }
                     if e == ERROR_ACCESS_DENIED {

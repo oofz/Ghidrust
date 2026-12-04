@@ -1,11 +1,16 @@
 //! Optional naming / OO hints for Stage-1 emit (R2 / R6).
 //!
-//! Built from a [`ghidrust_core::Program`] when available — imports, function
-//! names, RTTI class names. Never invents callees that are not in the program.
+//! Built from a [`ghidrust_core::Program`] when available: imports, function
+//! names, and RTTI class names. Never invents callees that are not in the program.
 
-use ghidrust_core::{rtti_catalog, Program};
+use ghidrust_core::{rtti_catalog, rtti_catalog_cached, Program};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Automatic RTTI scan cap for unanalyzed binaries during hint generation (16 MiB).
+/// Larger binaries use already-recovered `prog.rtti` or cached RTTI so single-function
+/// and GPU decompile stay fast without triggering a whole-binary RTTI scan.
+const AUTO_RTTI_SCAN_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// Extra context Stage-1 uses when pretty-printing calls and methods.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -50,7 +55,16 @@ impl EmitHints {
                 hints.call_names.insert(imp.iat_va, name);
             }
         }
-        if let Ok((entries, _, _)) = rtti_catalog(prog) {
+        if !prog.rtti.classes.is_empty() {
+            for c in &prog.rtti.classes {
+                if c.name.is_empty() {
+                    continue;
+                }
+                if let Some(va) = c.vtable_va {
+                    hints.vtable_classes.insert(va, c.name.clone());
+                }
+            }
+        } else if let Some(entries) = rtti_catalog_cached(prog) {
             for c in entries {
                 if c.name.is_empty() {
                     continue;
@@ -61,9 +75,23 @@ impl EmitHints {
                 if let Some(va) = c.vtable_va {
                     hints.vtable_classes.insert(va, c.name.clone());
                 }
-                // Heuristic: if function name matches class, mark method_this
-                // when decompiling that class's methods (caller can override).
-                let _ = c;
+            }
+        } else {
+            let total_bytes: usize = prog.blocks.iter().map(|b| b.bytes.len()).sum();
+            if total_bytes <= AUTO_RTTI_SCAN_MAX_BYTES {
+                if let Ok((entries, _, _)) = rtti_catalog(prog) {
+                    for c in entries {
+                        if c.name.is_empty() {
+                            continue;
+                        }
+                        for &va in &c.vtable_vas {
+                            hints.vtable_classes.insert(va, c.name.clone());
+                        }
+                        if let Some(va) = c.vtable_va {
+                            hints.vtable_classes.insert(va, c.name.clone());
+                        }
+                    }
+                }
             }
         }
         hints

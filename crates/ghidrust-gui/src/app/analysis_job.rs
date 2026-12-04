@@ -1,4 +1,4 @@
-//! Background analysis job — worker messages, poll/apply/finish.
+//! Background analysis job - worker messages, poll/apply/finish.
 //!
 //! Extracted per demonolith Wave 6.
 
@@ -47,7 +47,7 @@ impl GhidrustApp {
             self.open_from_tree(&id)?;
         }
         if self.program.is_none() {
-            return Err("no program loaded — open or import a binary first".into());
+            return Err("no program loaded - open or import a binary first".into());
         }
         let names: Vec<String> = self
             .analyzer_infos
@@ -196,7 +196,7 @@ impl GhidrustApp {
                     let total = job.names.len();
                     let label = job.file_label.clone();
                     let cur = job.names.get(index).cloned().unwrap_or_else(|| "…".into());
-                    self.status = format!("Analyzing {label} — {}/{total}: {cur}", index + 1);
+                    self.status = format!("Analyzing {label} - {}/{total}: {cur}", index + 1);
                 }
                 Ok(false)
             }
@@ -205,7 +205,7 @@ impl GhidrustApp {
                 let mut rtti_upd = None;
                 let mut strings_upd = None;
                 for r in &outputs {
-                    log_lines.push(format!("[{}] {} — {}", r.status, r.name, r.message));
+                    log_lines.push(format!("[{}] {} - {}", r.status, r.name, r.message));
                     if r.rtti.is_some() {
                         rtti_upd = r.rtti.clone();
                     }
@@ -307,7 +307,7 @@ impl GhidrustApp {
         self.last_analysis = job.results;
         let summary = self.analysis_summary_line();
         let banner = format!(
-            "Analysis complete on {} — {n} analyzer(s) · {summary}{}",
+            "Analysis complete on {} - {n} analyzer(s) · {summary}{}",
             job.file_label,
             if job.use_gpu {
                 " · GPU experimental"
@@ -324,7 +324,7 @@ impl GhidrustApp {
         }
         self.focus_center_tab(DockTab::Overview);
         self.show_symbol_tree = true;
-        // Function list / names may have changed — drop cache and re-seed Stage-0.
+        // Function list / names may have changed - drop cache and re-seed Stage-0.
         self.clear_decompiler_cache();
         if let Some(va) = self
             .listing_focus_va

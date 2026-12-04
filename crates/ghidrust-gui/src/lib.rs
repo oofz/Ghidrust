@@ -1,4 +1,4 @@
-//! Ghidrust shell — Material 3 Dark/Light, menus/panes.
+//! Ghidrust shell - Material 3 Dark/Light, menus/panes.
 //! Icons: Google Material 3 geometry (see `icons.rs`); no emoji in the UI.
 //!
 //! Library surface for the CodeBrowser GUI. The binary entry is `main.rs`.

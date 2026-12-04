@@ -1,4 +1,4 @@
-//! Vault root policy: ProgramData /var/lib — never next to the exe or in Documents.
+//! Vault root policy: ProgramData /var/lib - never next to the exe or in Documents.
 //! Windows DACL: SYSTEM + Administrators + owner (protected).
 
 use serde::{Deserialize, Serialize};

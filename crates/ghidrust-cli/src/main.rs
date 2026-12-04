@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-/// Workspace package version — same string as MCP `serverInfo` and egui About.
+/// Workspace package version - same string as MCP `serverInfo` and egui About.
 const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Monotonic MCP tool-surface contract. Bump when tools are added/removed/renamed
@@ -204,7 +204,7 @@ fn build_follow_stub_meta(prog: &Program, from: u64, stub: &ResolveStub) -> (Opt
                 "to": format!("{target:#x}"),
                 "slot_va": stub.slot_va.map(|s| format!("{s:#x}")),
                 "icall_name": stub.icall_name,
-                "note": "followed target looks like a trampoline/invoker — not a full managed body; use live process for runtime fields",
+                "note": "followed target looks like a trampoline/invoker - not a full managed body; use live process for runtime fields",
                 "next_steps": live_process_next_steps(),
                                }),
             )
@@ -337,7 +337,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     eprintln!(
- "ghidrust — AI-native reverse-engineering (CodeBrowser headless)\n\n\
+ "ghidrust - AI-native reverse-engineering (CodeBrowser headless)\n\n\
          Usage:\n\
            ghidrust version | --version | -V [--json]\n\
            ghidrust load <path|--project DIR --file-id ID> [--out FILE] [--json]\n\
@@ -577,7 +577,7 @@ fn cmd_project(args: &[String], json: bool) -> ExitCode {
                             .or_else(|| p.meta.files.first().cloned())
                     };
                     let Some(entry) = entry else {
-                        eprintln!("no files in project — import a binary first");
+                        eprintln!("no files in project - import a binary first");
                         return ExitCode::FAILURE;
                     };
                     let names: Vec<&str> = if analyzers.is_empty() {
@@ -591,7 +591,7 @@ fn cmd_project(args: &[String], json: bool) -> ExitCode {
                                 println!("{}", serde_json::to_string_pretty(&saved).unwrap());
                             } else {
                                 println!(
-                                    "analyzed {} — {} functions, {} listing lines",
+                                    "analyzed {} - {} functions, {} listing lines",
                                     entry.display_name,
                                     saved.analysis.functions.len(),
                                     saved.listing.len()
@@ -662,7 +662,7 @@ fn cmd_project(args: &[String], json: bool) -> ExitCode {
                             if a.is_file() {
                                 "ok"
                             } else {
-                                "missing — run project analyze"
+                                "missing - run project analyze"
                             }
                         );
                         println!(
@@ -761,7 +761,7 @@ fn print_program_summary(prog: &Program) {
 }
 
 fn emit_json<T: Serialize>(value: &T) {
-    // UTF-8 without BOM — suitable for piping / PowerShell ConvertFrom-Json.
+    // UTF-8 without BOM - suitable for piping / PowerShell ConvertFrom-Json.
     let mut out = io::stdout().lock();
     if let Err(e) = serde_json::to_writer_pretty(&mut out, value) {
         eprintln!("json write error: {e}");
@@ -1333,7 +1333,7 @@ fn cmd_il2cpp_meta(args: &[String], json: bool) -> ExitCode {
                        });
             emit_result(&report, json, out_path.as_deref(), || {
                 println!(
-                    "IL2CPP metadata v{} {:?} — {} types, {} methods, {} images",
+                    "IL2CPP metadata v{} {:?} - {} types, {} methods, {} images",
                     meta.header.version,
                     meta.header.dialect,
                     meta.types.len(),
@@ -2196,7 +2196,7 @@ fn cmd_rtti_gpu_bench(args: &[String], json: bool) -> ExitCode {
                    row.cpu_ms / row.gpu_device_ms.max(1e-9)
                } else { 0.0 },
     "pcie_vs_device": row.gpu_pcie_ms / row.gpu_device_ms.max(1e-9),
-    "summary": "On-device SIMT is often much faster than the CPU seed scan; PCIe upload of the image + cold GPU setup usually dominate wall time. A ~170MB PE does not make GPU compute slow — transfer cost scales with size."
+    "summary": "On-device SIMT is often much faster than the CPU seed scan; PCIe upload of the image + cold GPU setup usually dominate wall time. A ~170MB PE does not make GPU compute slow - transfer cost scales with size."
            }
        });
 
@@ -3148,7 +3148,7 @@ fn run_re_bench(path: &Path) -> Result<ReBenchMetrics, String> {
         },
  note: "Decompile/CFG is CPU-only (branchy). GPU accelerates bulk byte-parallel RE only; \
                equal bulk hit counts prove correctness. Timings may show GPU slower on small/medium \
- images (PCIe) — measured honestly, not fabricated."
+ images (PCIe) - measured honestly, not fabricated."
             .into(),
     })
 }
@@ -3297,7 +3297,7 @@ fn cmd_analyze(args: &[String], json: bool) -> ExitCode {
                         println!("gpu=true (bulk strings + per-analyzer GPU seed enrich)");
                     }
                     for r in &report.results {
-                        println!("[{}] {} — {}", r.status, r.name, r.message);
+                        println!("[{}] {} - {}", r.status, r.name, r.message);
                         if let Some(ref rtti) = r.rtti {
                             for c in &rtti.classes {
                                 println!(" class {}", c.name);
@@ -3334,7 +3334,7 @@ fn cmd_analyze(args: &[String], json: bool) -> ExitCode {
                 }
                 println!("-- analysis --");
                 for r in &bundle.analysis.results {
-                    println!("[{}] {} — {}", r.status, r.name, r.message);
+                    println!("[{}] {} - {}", r.status, r.name, r.message);
                 }
                 println!("-- rtti --");
                 for c in &bundle.rtti.classes {
@@ -4456,7 +4456,7 @@ description: "Auto-detect a short peel chain (depth 1..4) maximizing printable r
         },
         ToolDef {
  name: "function_create",
- description: "Create/heal a function at VA (optional end; grows body when omitted). Complements pdata/export/FSS seeds; orphan resolve may synthesize SYNTH_* ranges — never invent managed names on those.",
+ description: "Create/heal a function at VA (optional end; grows body when omitted). Complements pdata/export/FSS seeds; orphan resolve may synthesize SYNTH_* ranges - never invent managed names on those.",
             input_schema: json!({
  "type": "object",
  "properties": {
@@ -4572,7 +4572,7 @@ description: "Auto-detect a short peel chain (depth 1..4) maximizing printable r
         },
         ToolDef {
             name: "net_detect",
-            description: "Run GNR/ET Open rules on a capture file (pcap) or raw payload file (payload_file). Omit rules to use the active pack (ET Open + ghidrust-minimal). IDS alerts only — drop is not kernel IPS.",
+            description: "Run GNR/ET Open rules on a capture file (pcap) or raw payload file (payload_file). Omit rules to use the active pack (ET Open + ghidrust-minimal). IDS alerts only - drop is not kernel IPS.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

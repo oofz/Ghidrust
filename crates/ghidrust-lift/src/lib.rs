@@ -184,7 +184,7 @@ fn split_operands(ops: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Parsed memory operand. `[seg:]base+index*scale±disp` — supports SIB.
+/// Parsed memory operand. `[seg:]base+index*scale±disp` - supports SIB.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemOperand {
     pub segment: Option<String>,
@@ -337,7 +337,7 @@ fn is_jcc(mnem: &str) -> bool {
     )
 }
 
-/// True for `cmovcc` mnemonics — `cmove`, `cmovne`, `cmovl`, …
+/// True for `cmovcc` mnemonics - `cmove`, `cmovne`, `cmovl`, …
 fn is_cmov(mnem: &str) -> bool {
     if let Some(rest) = mnem.strip_prefix("cmov") {
         matches!(
@@ -671,7 +671,7 @@ fn lift_with_ctx(ctx: &mut LiftCtx, insn: &Instruction) -> Vec<PcodeOp> {
         "int3" | "hlt" | "ud2" => {
             return vec![PcodeOp::new(OpCode::Trap, None, vec![]).with_note(mnem)];
         }
-        // CDQ/CQO/CBW/CWDE/CDQE — treat as a controlled sign-extension of the
+        // CDQ/CQO/CBW/CWDE/CDQE - treat as a controlled sign-extension of the
         // accumulator into rdx:rax (CDQ/CQO) or eax (CBW/CWDE/CDQE). Model
         // as an explicit sign-extend copy; SSA/DCE will drop when unused.
         "cdq" | "cqo" => {
@@ -705,7 +705,7 @@ fn lift_with_ctx(ctx: &mut LiftCtx, insn: &Instruction) -> Vec<PcodeOp> {
         }
         "pushfq" => {
             // Push RFLAGS (8 bytes). We don't model individual flag bit
-            // packing — the SSA reads of ZF/CF/… stay untouched.
+            // packing - the SSA reads of ZF/CF/… stay untouched.
             return vec![PcodeOp::new(OpCode::Push, None, vec![]).with_note("pushfq")];
         }
         "popfq" => {
@@ -803,7 +803,7 @@ fn lift_with_ctx(ctx: &mut LiftCtx, insn: &Instruction) -> Vec<PcodeOp> {
                 return ops;
             }
         }
-        // SSE moves / zeroing — continuity for XMM paths (16-byte unique slots).
+        // SSE moves / zeroing - continuity for XMM paths (16-byte unique slots).
         "movups" | "movaps" | "movdqa" if parts.len() == 2 => {
             return lift_xmm_move(ctx, parts[0], parts[1], addr, len, mnem, &insn.operands);
         }
@@ -967,7 +967,7 @@ fn lift_with_ctx(ctx: &mut LiftCtx, insn: &Instruction) -> Vec<PcodeOp> {
             }
         }
         // 1-operand imul / mul / div / idiv (F6/F7 group).
-        // models these as writing to rax:rdx (rdx:rax) — we
+        // models these as writing to rax:rdx (rdx:rax) - we
         // conservatively update rax with the low half and drop rdx so
         // Stage-1 doesn't fabricate a phantom def.
         "imul" | "mul" | "idiv" | "div" if parts.len() == 1 => {
@@ -1014,7 +1014,7 @@ fn lift_with_ctx(ctx: &mut LiftCtx, insn: &Instruction) -> Vec<PcodeOp> {
             ops.extend(lift_arith_flags(rax, op_int));
             return ops;
         }
-        // CMOVcc r, r/m — modeled as a conditional Copy from source to dst,
+        // CMOVcc r, r/m - modeled as a conditional Copy from source to dst,
         // guarded by the same flag lattice the jcc form uses. We emit the
         // condition once, then a `CBranch`-like predicated Copy using a
         // pair of Copy ops so SSA sees a clear def either way. Since we
@@ -1047,7 +1047,7 @@ fn lift_with_ctx(ctx: &mut LiftCtx, insn: &Instruction) -> Vec<PcodeOp> {
             cond_ops.extend(out_ops);
             return cond_ops;
         }
-        // SETcc r/m8 — condition + Copy to a byte destination.
+        // SETcc r/m8 - condition + Copy to a byte destination.
         m if is_setcc(m) => {
             let jcc_form = format!("j{}", &m[3..]);
             let (mut cond_ops, cond_vn) = jcc_condition(&jcc_form, &mut ctx.unique_id);
@@ -1066,7 +1066,7 @@ fn lift_with_ctx(ctx: &mut LiftCtx, insn: &Instruction) -> Vec<PcodeOp> {
                 }
             }
         }
-        // MOVZX / MOVSX / MOVSXD — sized copy through IntZExt / IntSExt.
+        // MOVZX / MOVSX / MOVSXD - sized copy through IntZExt / IntSExt.
         "movzx" | "movsx" | "movsxd" if parts.len() == 2 => {
             let opcode = if mnem == "movzx" {
                 OpCode::IntZExt
@@ -1089,7 +1089,7 @@ fn lift_with_ctx(ctx: &mut LiftCtx, insn: &Instruction) -> Vec<PcodeOp> {
                 }
             }
         }
-        // ROL / ROR — no direct IR opcode yet; model via IntLeft / IntRight
+        // ROL / ROR - no direct IR opcode yet; model via IntLeft / IntRight
         // preserving the operand shape so Stage-1 emits a shift and note
         // preserves the original rotate mnemonic.
         "rol" | "ror" | "rcl" | "rcr" if parts.len() == 2 => {
@@ -1384,7 +1384,7 @@ fn lift_cmp_like(
     mnem: &str,
     raw: &str,
 ) -> Option<Vec<PcodeOp>> {
-    // cmp/test just set flags — result varnode is a unique temp.
+    // cmp/test just set flags - result varnode is a unique temp.
     let (lhs_vn, lhs_size, mut ops) = fetch_operand(ctx, dst, addr, len)?;
     let (rhs_vn, _rhs_size, rhs_ops) = fetch_operand(ctx, src, addr, len)?;
     ops.extend(rhs_ops);
@@ -1769,7 +1769,7 @@ mod tests {
     fn lift_shift_immediate() {
         // c1 e0 03  shl eax, 3
         let insns = decode_bytes(&[0xc1, 0xe0, 0x03], 0x7000, 2).unwrap_or_default();
-        // decode may not support c1 in current tables — if empty, skip: the test then
+        // decode may not support c1 in current tables - if empty, skip: the test then
         // verifies lift_shift directly via a synthetic instruction.
         let insn = if insns.is_empty() {
             Instruction::with_text(0x7000, vec![0xc1, 0xe0, 0x03], "shl", "eax, 0x3", 3)

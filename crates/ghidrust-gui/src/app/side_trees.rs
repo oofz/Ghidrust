@@ -127,7 +127,7 @@ impl GhidrustApp {
                                         ui.small(egui::RichText::new(&model.project_root).weak());
                                         ui.add_space(d.space_xs);
                                         if model.files.is_empty() {
-                                            ui.weak("Empty — Import a binary.");
+                                            ui.weak("Empty - Import a binary.");
                                         }
                                         let mut open_id: Option<String> = None;
                                         let mut analyze_id: Option<String> = None;
@@ -524,7 +524,7 @@ impl GhidrustApp {
             let mut shown = nav;
             if ui
                 .checkbox(&mut shown, "Selection Navigation")
-                .on_hover_text("`Selection Navigation` — cursor moves keep this tree in sync")
+                .on_hover_text("`Selection Navigation` - cursor moves keep this tree in sync")
                 .changed()
             {
                 let ctx = ui.ctx().clone();
@@ -546,13 +546,13 @@ impl GhidrustApp {
                 let (imports, exports) = self.imports_exports();
 
                 let mut nav_goto: Option<u64> = None;
-                // 1) Imports — honest: only rows the analyzer/loader produced.
+                // 1) Imports - honest: only rows the analyzer/loader produced.
                 egui::CollapsingHeader::new(format!("Imports ({})", imports.len()))
                     .default_open(false)
                     .show(ui, |ui| {
                         if imports.is_empty() {
                             ui.weak(
-                                "No imports — Ghidrust PE loader currently does not \
+                                "No imports - Ghidrust PE loader currently does not \
                                      parse the Import Directory. Run a PDB analyzer to \
  populate __imp_* symbols.",
                             );
@@ -569,13 +569,13 @@ impl GhidrustApp {
                             }
                         }
                     });
-                // 2) Exports — honest empty when unset.
+                // 2) Exports - honest empty when unset.
                 egui::CollapsingHeader::new(format!("Exports ({})", exports.len()))
                     .default_open(false)
                     .show(ui, |ui| {
                         if exports.is_empty() {
                             ui.weak(
-                                "No exports — Ghidrust PE loader currently does not \
+                                "No exports - Ghidrust PE loader currently does not \
                                      parse the Export Directory. Analyzer output may \
  surface `__declspec(dllexport)` names.",
                             );
@@ -596,7 +596,7 @@ impl GhidrustApp {
                     let _ = self.goto_address_str(&format!("{va:#x}"));
                 }
 
-                // 3) Functions (virtualized) — real from Program::analysis.functions
+                // 3) Functions (virtualized) - real from Program::analysis.functions
                 let fn_count = self
                     .program
                     .as_ref()
@@ -674,7 +674,7 @@ impl GhidrustApp {
                         }
                     });
 
-                // 4) Labels — Program::analysis.symbols (real)
+                // 4) Labels - Program::analysis.symbols (real)
                 let labels: Vec<(u64, String)> = self
                     .program
                     .as_ref()
@@ -690,7 +690,7 @@ impl GhidrustApp {
                     .default_open(false)
                     .show(ui, |ui| {
                         if labels.is_empty() {
-                            ui.weak("No labels — analyzers/PDB symbols populate this list.");
+                            ui.weak("No labels - analyzers/PDB symbols populate this list.");
                         } else {
                             let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
                             let n = labels.len();
@@ -719,7 +719,7 @@ impl GhidrustApp {
                         }
                     });
 
-                // 5) Classes (RTTI subtree preserved) — real
+                // 5) Classes (RTTI subtree preserved) - real
                 let rtti_n = self.rtti.classes.len();
                 egui::CollapsingHeader::new(format!("Classes ({rtti_n})"))
                     .default_open(false)
@@ -742,7 +742,7 @@ impl GhidrustApp {
                         let n_show = self.rtti_filtered_idx.len();
                         ui.small(format!("{n_show} / {rtti_n} classes (RTTI)"));
                         // `ghidrust_core::rtti_query` gives the catalog (deduped,
-                        // grouped by name) view with every recovered vtable VA —
+                        // grouped by name) view with every recovered vtable VA -
                         // `self.rtti` is the raw per-class report used for the
                         // filter cache above, so we join on name for the tooltip.
                         let vtable_vas: BTreeMap<String, Vec<u64>> = self
@@ -776,7 +776,7 @@ impl GhidrustApp {
                                     let va = c
                                         .type_info_va
                                         .map(|v| format!("{v:#x}"))
-                                        .unwrap_or_else(|| "—".into());
+                                        .unwrap_or_else(|| "-".into());
                                     let vtables = vtable_vas
                                         .get(&c.name)
                                         .map(|vs| {
@@ -785,7 +785,7 @@ impl GhidrustApp {
                                                 .collect::<Vec<_>>()
                                                 .join(", ")
                                         })
-                                        .unwrap_or_else(|| "—".into());
+                                        .unwrap_or_else(|| "-".into());
                                     ui.horizontal(|ui| {
                                         ui.monospace(&va);
                                         ui.label(&c.name).on_hover_text(format!(
@@ -797,7 +797,7 @@ impl GhidrustApp {
                             });
                     });
 
-                // 6) Namespaces — honest: derive from `::` in symbol names when a demangler ran.
+                // 6) Namespaces - honest: derive from `::` in symbol names when a demangler ran.
                 let namespace_map: BTreeMap<String, Vec<(u64, String)>> = {
                     let mut m: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
                     if let Some(prog) = self.program.as_ref() {
@@ -822,7 +822,7 @@ impl GhidrustApp {
                     .show(ui, |ui| {
                         if namespace_map.is_empty() {
                             ui.weak(
-                                "No namespaces recovered — the Demangler Microsoft analyzer \
+                                "No namespaces recovered - the Demangler Microsoft analyzer \
  fills this list when demangling produces `::` scopes.",
                             );
                             return;

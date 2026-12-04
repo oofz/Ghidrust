@@ -101,7 +101,7 @@ pub fn enable_ips(network: &mut NetworkState) -> String {
 pub fn quarantine_click(network: &mut NetworkState, id: &str) -> String {
     let id = id.trim();
     if id.is_empty() {
-        return "no quarantine plan — nothing was moved".into();
+        return "no quarantine plan - nothing was moved".into();
     }
     match network.click_quarantine(id) {
         Ok(()) => format!("Quarantine applied for {id}"),
@@ -123,7 +123,7 @@ pub fn grok_blockers(bin_exists: bool, cli_exists: bool) -> Option<String> {
 
 pub fn save_blockers(has_project: bool, has_program: bool, active_id: Option<&str>) -> Option<String> {
     if !has_project || active_id.is_none() {
-        return Some("no active project file — import a binary into a project".into());
+        return Some("no active project file - import a binary into a project".into());
     }
     if !has_program {
         return Some("no program loaded".into());
@@ -279,7 +279,7 @@ mod tests {
     fn quarantine_without_alert_sets_status() {
         let mut network = NetworkState::default();
         let status = quarantine_click(&mut network, "");
-        assert_eq!(status, "no quarantine plan — nothing was moved");
+        assert_eq!(status, "no quarantine plan - nothing was moved");
         let status = quarantine_click(&mut network, "missing-alert");
         assert!(
             status.contains("pending") || status.contains("plan") || status.contains("not found"),

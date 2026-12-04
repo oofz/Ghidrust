@@ -184,7 +184,7 @@ impl GhidrustApp {
             if let Some(next) = next {
                 self.open_project_file(&next)?;
             } else {
-                self.status = format!("Deleted {name} — project empty");
+                self.status = format!("Deleted {name} - project empty");
             }
         } else {
             self.status = format!("Deleted {name} from project");
@@ -248,7 +248,7 @@ impl GhidrustApp {
         ));
         let prog_name = prog.name.clone();
         self.status = format!(
-            "Loaded {} — {} sections, {} listing insns",
+            "Loaded {} - {} sections, {} listing insns",
             prog.name,
             prog.sections.len(),
             listing.len()
@@ -367,7 +367,7 @@ impl GhidrustApp {
         let proj = self
             .project
             .as_mut()
-            .ok_or_else(|| "no project open — create or open one first".to_string())?;
+            .ok_or_else(|| "no project open - create or open one first".to_string())?;
         let entry = proj.import_file(path).map_err(|e| e.to_string())?;
         self.active_file_id = Some(entry.id.clone());
         self.log(format!("Imported {} (id={})", entry.display_name, entry.id));
@@ -447,7 +447,7 @@ impl GhidrustApp {
         let rtti_n = self.rtti.classes.len();
         let fn_n = prog.analysis.functions.len();
         self.status = format!(
-            "Opened {display} — {fn_n} functions · {rtti_n} RTTI · {} listing lines{}",
+            "Opened {display} - {fn_n} functions · {rtti_n} RTTI · {} listing lines{}",
             listing.len(),
             if has_saved {
                 " · analysis on disk"
@@ -479,7 +479,7 @@ impl GhidrustApp {
         let id = self
             .active_file_id
             .clone()
-            .ok_or_else(|| "no active project file — import a binary into a project".to_string())?;
+            .ok_or_else(|| "no active project file - import a binary into a project".to_string())?;
         let prog = self
             .program
             .as_ref()

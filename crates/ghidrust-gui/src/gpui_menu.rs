@@ -504,9 +504,9 @@ impl Shell {
         rows.push(text_line(
             format!(
                 "Key: {}  ·  IV: {}  ·  Nonce: {}  ·  Mode: {}",
-                if self.decrypt.key_hex.is_empty() { "—" } else { &self.decrypt.key_hex },
-                if self.decrypt.iv_hex.is_empty() { "—" } else { &self.decrypt.iv_hex },
-                if self.decrypt.nonce_hex.is_empty() { "—" } else { &self.decrypt.nonce_hex },
+                if self.decrypt.key_hex.is_empty() { "-" } else { &self.decrypt.key_hex },
+                if self.decrypt.iv_hex.is_empty() { "-" } else { &self.decrypt.iv_hex },
+                if self.decrypt.nonce_hex.is_empty() { "-" } else { &self.decrypt.nonce_hex },
                 self.decrypt.mode
             ),
             ink,

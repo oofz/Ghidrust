@@ -142,7 +142,7 @@ fn is_pe_name(path: &Path) -> bool {
 }
 
 /// Walk `root` for exe/dll (and friends); attach VERSIONINFO when parseable.
-/// Optional `hash` computes sha256 (slow on large trees — off by default).
+/// Optional `hash` computes sha256 (slow on large trees - off by default).
 pub fn inventory_pe_dir(
     root: impl AsRef<Path>,
     max_depth: usize,
@@ -237,7 +237,7 @@ fn walk_pe(
     }
 }
 
-/// Minimal FNV-independent hex digest without extra crates — use std only via a tiny hasher.
+/// Minimal FNV-independent hex digest without extra crates - use std only via a tiny hasher.
 /// Prefer real sha2 when available from callers; here we ship a hand-rolled SHA-256.
 fn simple_sha256_hex(data: &[u8]) -> String {
     sha256_hex(data)

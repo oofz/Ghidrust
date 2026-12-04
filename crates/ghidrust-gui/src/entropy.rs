@@ -5,7 +5,7 @@
 //! computed via `ghidrust-core::bulk_scan::entropy_windows_seq` (Shannon
 //! bits/byte, 0..8) so the strip is real, not fabricated.
 //!
-//! Extracted per internal modularization notes — new UI panes land here
+//! Extracted per internal modularization notes - new UI panes land here
 //! instead of piling into `main.rs`.
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -57,7 +57,7 @@ pub fn entropy_samples(prog: &Program, window: usize) -> Vec<Sample> {
     out
 }
 
-/// Palette helper — map an entropy value to a color ramp.
+/// Palette helper - map an entropy value to a color ramp.
 pub fn entropy_color(e: f64) -> Color32 {
     // Cold (blue) → high entropy warm (red).
     let t = (e / 8.0).clamp(0.0, 1.0) as f32;
@@ -67,7 +67,7 @@ pub fn entropy_color(e: f64) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// Overview banner palette — code (X) = green, data (RW) = cyan, RO = grey,
+/// Overview banner palette - code (X) = green, data (RW) = cyan, RO = grey,
 /// unmapped = dark. Uses per-block RWX flags plus ASCII ratio to pick a hue.
 pub fn overview_color(prog: &Program, s: &Sample) -> Color32 {
     let blk = prog
@@ -77,7 +77,7 @@ pub fn overview_color(prog: &Program, s: &Sample) -> Color32 {
     match blk {
         Some(b) if b.executable => {
             if s.ascii_ratio > 0.9 {
-                // Executable but almost all ASCII — likely misclassified data.
+                // Executable but almost all ASCII - likely misclassified data.
                 Color32::from_rgb(0x03, 0xA9, 0xF4)
             } else {
                 Color32::from_rgb(0x4C, 0xAF, 0x50)
@@ -99,7 +99,7 @@ pub fn render_entropy_strip(
 ) -> Option<u64> {
     if samples.is_empty() {
         ui.label(
-            egui::RichText::new("No mapped memory — load a program to see entropy.").color(muted),
+            egui::RichText::new("No mapped memory - load a program to see entropy.").color(muted),
         );
         return None;
     }

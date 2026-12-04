@@ -1,4 +1,4 @@
-//! Decompiler Switch Analysis — only real address tables (≥2 in-image targets).
+//! Decompiler Switch Analysis - only real address tables (≥2 in-image targets).
 
 use super::AnalyzerOutput;
 use crate::error::Result;

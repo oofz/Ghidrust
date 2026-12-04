@@ -27,12 +27,12 @@ ghidrust-core = { workspace = true, features = ["gpu"] }
 # for this crate (no wgpu device requirement in the GUI process).
 ghidrust-decomp = { path = "../ghidrust-decomp" }
 ghidrust-types = { workspace = true }
-# §13 tool panes (IL2CPP Metadata/Methods/ICalls/TouchMap/Stubs) — hand-rolled
+# §13 tool panes (IL2CPP Metadata/Methods/ICalls/TouchMap/Stubs) - hand-rolled
 # parser, no Il2CppDumper/Cpp2IL at runtime.
 ghidrust-il2cpp = { workspace = true }
 ghidrust-unity-inventory = { workspace = true }
 # Grok Build glue (install + MCP/skill/context). The TUI itself is hosted via
-# an in-tree hand-rolled PTY (`src/grok_term/`) — no crates.io terminal stacks.
+# an in-tree hand-rolled PTY (`src/grok_term/`) - no crates.io terminal stacks.
 ghidrust-agent = { workspace = true }
 ghidrust-net-schema = { workspace = true }
 ghidrust-net-attr = { workspace = true }
@@ -56,7 +56,7 @@ rfd = "0.15"
 # Layout persistence (`.tool.json`) via serde_json.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Same width tables ratatui/crossterm use — required so Grok's braille/box
+# Same width tables ratatui/crossterm use - required so Grok's braille/box
 # logo and cursor columns stay in sync with the app (not a terminal stack).
 unicode-width = "0.1"
 

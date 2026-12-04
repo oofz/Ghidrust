@@ -42,7 +42,7 @@ impl MarkdownBlock {
         }
     }
 
-    /// True if the block is a code fence with `json` — GUI renders with a
+    /// True if the block is a code fence with `json` - GUI renders with a
     /// monospace box + copy button.
     pub fn is_json(&self) -> bool {
         matches!(

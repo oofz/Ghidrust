@@ -135,7 +135,7 @@ fn decomp_param_recovers_rcx_spill() {
 
 #[test]
 fn decomp_param_bare_entry_no_fabricated_rcx() {
-    // tiny_x64 entry is push/mov/xor/pop/ret — no arg spill
+    // tiny_x64 entry is push/mov/xor/pop/ret - no arg spill
     let mut prog = load_path(fixture_path("tiny_x64.pe")).unwrap();
     run_analyzers(&mut prog, &["Function Start Search"]).unwrap();
     let rep = run_analyzers(&mut prog, &["Decompiler Parameter ID"]).unwrap();
@@ -280,7 +280,7 @@ fn stack_entry_not_polluted_by_later_body() {
         .as_ref()
         .cloned()
         .unwrap_or_default();
-    // Entry has no sub rsp / param spill — must not appear in frames (no filler)
+    // Entry has no sub rsp / param spill - must not appear in frames (no filler)
     assert!(
         !frames.iter().any(|(va, _)| *va == 0x140001000),
         "entry must not get fabricated frame: {frames:?}"
@@ -336,7 +336,7 @@ fn resources_find_version_marker() {
 fn bare_tiny_pe_no_fake_switch_or_pdb_entry() {
     let mut prog = load_path(fixture_path("tiny_x64.pe")).unwrap();
     let rep = run_analyzers(&mut prog, &["Decompiler Switch Analysis"]).unwrap();
-    // may be empty if no jump table — must not invent entry cases
+    // may be empty if no jump table - must not invent entry cases
     if let Some(sw) = &rep.results[0].switches {
         for s in sw {
             assert!(

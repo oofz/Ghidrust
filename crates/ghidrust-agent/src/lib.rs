@@ -7,7 +7,7 @@
 //! - Write project MCP config + skill mirror ([`tool_bridge`])
 //! - Build honesty + live [`ProgramFacts`] text ([`system_prompt`])
 //!
-//! No ACP / headless chat transport lives here anymore — that layer reimplemented
+//! No ACP / headless chat transport lives here anymore - that layer reimplemented
 //! Grok features poorly; the embedded TUI owns slash commands, models, and sessions.
 
 pub mod audit;

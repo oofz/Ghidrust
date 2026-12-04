@@ -721,7 +721,7 @@ pub(crate) fn decompile_with_engine(
                 summary: if report.hardware_gpu {
                     format!("Detected device: {} ({})", report.adapter, report.api)
                 } else {
-                    "CPU fallback — no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU".into()
+                    "CPU fallback: no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU".into()
                 },
                 fallback_reason: report.fallback_reason.clone(),
             };
@@ -879,7 +879,7 @@ pub(crate) fn relocation_lines(prog: &Program) -> Vec<PaneLine> {
     let rows = parse_relocations(prog);
     if rows.is_empty() {
         let mut out = vec![PaneLine::Note(
-            "No PE base-reloc / ELF RELA entries parsed — showing section metadata.".into(),
+            "No PE base-reloc / ELF RELA entries parsed - showing section metadata.".into(),
         )];
         if prog.sections.is_empty() {
             out.push(PaneLine::Note("No sections".into()));
@@ -1466,7 +1466,7 @@ fn reg_set(st: &mut ClickState) {
     }
     if st.debugger.session.is_some() {
         st.hits = register_lattice();
-        gpui_click::say(st, "Live debug session — register values are not written");
+        gpui_click::say(st, "Live debug session - register values are not written");
         return;
     }
     let mut parts = st.line.split_whitespace();
@@ -1497,7 +1497,7 @@ fn reg_clear(st: &mut ClickState) {
     }
     if st.debugger.session.is_some() {
         st.hits = register_lattice();
-        gpui_click::say(st, "Live debug session — register values are not written");
+        gpui_click::say(st, "Live debug session - register values are not written");
         return;
     }
     let name = st.line.trim().to_string();

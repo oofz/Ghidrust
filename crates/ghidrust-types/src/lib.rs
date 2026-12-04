@@ -3,7 +3,7 @@
 //!
 //! `/Features/Decompiler`'s `DataType` and `typeprop` pass are
 //! the *reference*. Everything here is hand-rolled per the workspace
-//! dependency policy — we deliberately keep the initial lattice small so
+//! dependency policy - we deliberately keep the initial lattice small so
 //! Stage-1 emit has enough information to name locals/params without
 //! fabricating aggressive type inferences.
 //!
@@ -26,11 +26,11 @@
 //!
 //! ## Recovery outputs
 //!
-//! * [`TypeMap`] — `(space, offset) → RustType` for every value that has a
+//! * [`TypeMap`] - `(space, offset) → RustType` for every value that has a
 //!   non-`Bottom` type.
-//! * [`LocalMap`] — stack locals keyed by `(offset, size)`; each carries a
+//! * [`LocalMap`] - stack locals keyed by `(offset, size)`; each carries a
 //!   generated `local_N` name so Stage-1 emit doesn't have to reinvent one.
-//! * [`ParamList`] — x86-64 SysV / Windows integer register params inferred
+//! * [`ParamList`] - x86-64 SysV / Windows integer register params inferred
 //!   from live-in reads in the entry block.
 
 use ghidrust_ir::{AddrSpace, OpCode};
@@ -38,13 +38,13 @@ use ghidrust_ssa::{SsaFunction, SsaOp, SsaOperand};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Small type lattice — see module docs. Kept intentionally compact; new
+/// Small type lattice - see module docs. Kept intentionally compact; new
 /// buckets should join in through `join` / `refine` without breaking the
 /// existing monotonicity contract.
 ///
 /// Phase-C additions carry structural shape information without turning the
 /// lattice into a full C type system: pointer-target width, void return, and
-/// struct/array seeds. The join rule keeps everything monotone — new
+/// struct/array seeds. The join rule keeps everything monotone - new
 /// observations either widen a width, promote a scalar to a struct-typed
 /// pointer, or collapse to `Any` when observations conflict.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -67,7 +67,7 @@ pub enum RustType {
         /// Pointee width in bytes when known; `0` when unknown.
         pointee_width: u32,
     },
-    /// Void — used for function return type when no register is written.
+    /// Void - used for function return type when no register is written.
     Void,
     /// A pointer to a recovered struct seed (`ptr_key`), so Stage-1 emit
     /// can print `struct s_<key>*` and print field accesses as `p->field_N`
@@ -81,7 +81,7 @@ pub enum RustType {
     /// means unknown / open-ended.
     ArrayPtr { elem_width: u32, count: u32 },
     /// IEEE float/double (R4). Seeded from SSE/x87-shaped notes or explicit
-    /// float ops — never invented from integer arithmetic alone.
+    /// float ops - never invented from integer arithmetic alone.
     Float {
         /// Width in bytes (4 = float, 8 = double).
         width: u32,
@@ -107,7 +107,7 @@ impl RustType {
         Self::ArrayPtr { elem_width, count }
     }
 
-    /// Least upper bound in the lattice — the meet of two observations.
+    /// Least upper bound in the lattice - the meet of two observations.
     pub fn join(self, other: Self) -> Self {
         use RustType::*;
         match (self, other) {
@@ -116,7 +116,7 @@ impl RustType {
             (IntN { width: a }, IntN { width: b }) => IntN { width: a.max(b) },
             (IntSigned { width: a }, IntSigned { width: b }) => IntSigned { width: a.max(b) },
             // A signed observation combined with the same-width unsigned
-            // one prefers the signed shape — Stage-1 emit reads the operand
+            // one prefers the signed shape - Stage-1 emit reads the operand
             // as a signed compare / sext output which is more informative
             // than the width-only unsigned bucket.
             (IntSigned { width: a }, IntN { width: b })
@@ -277,7 +277,7 @@ pub struct StructSeed {
     pub key: u32,
     /// Byte-offset → (widest width in bytes, refined field type).
     pub fields: BTreeMap<u64, StructField>,
-    /// Human tag — usually `s_<key>`; can be renamed by the caller.
+    /// Human tag - usually `s_<key>`; can be renamed by the caller.
     pub tag: String,
 }
 
@@ -326,7 +326,7 @@ impl LocalMap {
     }
 }
 
-/// Where a parameter's storage lives on entry — register or stack slot.
+/// Where a parameter's storage lives on entry - register or stack slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParamStorage {
     /// Passed in an integer register (see [`Parameter::register`]).
@@ -381,14 +381,14 @@ impl Default for RustType {
     }
 }
 
-/// A recovered function signature — the object Stage-1 emit and GUI
+/// A recovered function signature - the object Stage-1 emit and GUI
 /// `Commit Params / Return` write into `ProgramEdits`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionSignature {
     pub name: String,
     pub calling_convention: String,
     pub return_type: RustType,
-    /// Prototype params in declaration order — includes stack slots when the
+    /// Prototype params in declaration order - includes stack slots when the
     /// entry block reads them. Each carries recovered type + register/stack
     /// storage so the caller can render Windows __fastcall or SysV.
     pub params: ParamList,
@@ -504,7 +504,7 @@ fn seed_op(op: &SsaOp, map: &mut TypeMap, flags: &BTreeSet<u64>) {
         }
         OpCode::IntSLess | OpCode::IntSLessEqual => {
             // Signed comparison output is bool. We intentionally do NOT
-            // propagate a signed hint back to the inputs — flag setup
+            // propagate a signed hint back to the inputs - flag setup
             // (`sf = IntSLess(dst, 0)`) fires on every arithmetic op and
             // would otherwise blanket-tag registers as signed.
             if let Some(out) = op.output {
@@ -512,7 +512,7 @@ fn seed_op(op: &SsaOp, map: &mut TypeMap, flags: &BTreeSet<u64>) {
             }
         }
         OpCode::IntSDiv | OpCode::IntSRem | OpCode::IntSRight => {
-            // Genuine signed arithmetic — outputs are strictly signed.
+            // Genuine signed arithmetic - outputs are strictly signed.
             if let Some(out) = op.output {
                 map.set(out.space, out.offset, RustType::signed(out.size));
             }
@@ -568,7 +568,7 @@ fn seed_op(op: &SsaOp, map: &mut TypeMap, flags: &BTreeSet<u64>) {
         }
         OpCode::Ptradd => {
             if let Some(out) = op.output {
-                // `base + index * elem_size` — output is address-shaped.
+                // `base + index * elem_size` - output is address-shaped.
                 map.set(out.space, out.offset, RustType::ptr(0));
             }
             if let Some(base) = op.inputs.first().and_then(SsaOperand::as_value) {
@@ -651,7 +651,7 @@ pub fn recover_locals(func: &SsaFunction, types: &TypeMap) -> LocalMap {
 ///
 /// Populates [`TypeRecovery::structs`] and refines [`TypeMap`] entries for
 /// the pointer register to [`RustType::StructPtr`] or
-/// [`RustType::ArrayPtr`] as appropriate. Conservative — a single field is
+/// [`RustType::ArrayPtr`] as appropriate. Conservative - a single field is
 /// allowed only when the base is already typed as [`RustType::Ptr`] (R4);
 /// otherwise two distinct offsets remain the minimum.
 pub fn recover_structs(func: &SsaFunction, types: &mut TypeMap) -> BTreeMap<u32, StructSeed> {
@@ -739,7 +739,7 @@ fn decompose_addr(addr: &SsaOperand, func: &SsaFunction) -> (Option<ghidrust_ssa
     let SsaOperand::Value(v) = addr else {
         return (None, 0);
     };
-    // Search all blocks for the defining op — small n; SSA lookup by output
+    // Search all blocks for the defining op - small n; SSA lookup by output
     // value is cheap for the fixture corpus. A future refinement can cache
     // this map per function.
     for b in &func.blocks {
@@ -1247,7 +1247,7 @@ mod tests {
         let cfg = build_cfg(&seq, 0x0, 0x101);
         let ssa = build_ssa(&cfg);
         let rec = recover(&ssa, CallConv::SystemV);
-        // No struct seeded — should be array. Look for ArrayPtr in the
+        // No struct seeded - should be array. Look for ArrayPtr in the
         // type map on the base register.
         let arr_present = rec
             .types

@@ -1759,7 +1759,7 @@ impl Shell {
                                 ink.on_selected
                             }))
                             .child(format!(
-                                "{cur} — Listing & tabs remain interactive."
+                                "{cur} - Listing & tabs remain interactive."
                             )),
                     )
                     .child(compact_action(
@@ -1792,7 +1792,7 @@ impl Shell {
                             .text_size(px(DESKTOP_LABEL))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(ink.on_surface))
-                            .child("Not analyzed yet — only the entry point is listed."),
+                            .child("Not analyzed yet: only the entry point is listed."),
                     )
                     .child(
                         div()
@@ -3629,7 +3629,7 @@ impl Shell {
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     let msg = match ghidrust_agent::grok_binary_path() {
                         Some(path) => format!("Found grok at {}", path.display()),
-                        None => "grok not found on PATH — install first".into(),
+                        None => "grok not found on PATH - install first".into(),
                     };
                     this.grok_note = msg.clone();
                     this.note(msg);

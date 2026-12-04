@@ -3,7 +3,7 @@
 //!
 //! egui's built-in ProggyClean covers little beyond ASCII. Grok Build's TUI
 //! uses Unicode block elements, box drawing, and often braille half-tone art
-//! — those need Cascadia / Consolas / a symbols fallback.
+//! - those need Cascadia / Consolas / a symbols fallback.
 
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
 use std::path::PathBuf;

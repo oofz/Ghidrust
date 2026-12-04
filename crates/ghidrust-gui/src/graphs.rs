@@ -10,7 +10,7 @@
 //! program has no call references, panes render a clearly labelled empty
 //! state rather than fabricating structure.
 //!
-//! Extracted per internal modularization notes — new UI panes land here
+//! Extracted per internal modularization notes - new UI panes land here
 //! instead of piling into `main.rs`.
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -23,16 +23,16 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Kept small so `GhidrustApp` can own one and reset it on program change.
 #[derive(Debug, Clone, Default)]
 pub struct GraphPaneState {
-    /// Function Graph — user-selected layout algorithm.
+    /// Function Graph - user-selected layout algorithm.
     pub fn_graph_layout: FunctionGraphLayout,
-    /// Function Graph — zoom (1.0 = fit to window).
+    /// Function Graph - zoom (1.0 = fit to window).
     pub fn_graph_zoom: f32,
-    /// Function Call Graph — expanded levels in / out (0 = source only).
+    /// Function Call Graph - expanded levels in / out (0 = source only).
     pub call_graph_levels_in: usize,
     pub call_graph_levels_out: usize,
-    /// Call Trees — filter out thunks.
+    /// Call Trees - filter out thunks.
     pub call_tree_hide_thunks: bool,
-    /// Call Trees — "References Only" mode (data refs, no call edges).
+    /// Call Trees - "References Only" mode (data refs, no call edges).
     pub call_tree_refs_only: bool,
 }
 
@@ -42,7 +42,7 @@ pub enum FunctionGraphLayout {
     /// Top-down hierarchical layered layout.
     #[default]
     Hierarchical,
-    /// Simple grid — one row per block, in address order.
+    /// Simple grid - one row per block, in address order.
     Grid,
 }
 
@@ -84,7 +84,7 @@ pub struct EdgeLayout {
 /// Layout the Stage-0 CFG for `entry` inside a target rectangle.
 ///
 /// Returns positioned blocks + edges. If disassembly fails or the region has
-/// no blocks, returns empty vectors — callers render an honest empty state.
+/// no blocks, returns empty vectors - callers render an honest empty state.
 pub fn layout_function_graph(
     prog: &Program,
     entry: u64,
@@ -252,7 +252,7 @@ fn layout_grid(
     (positioned, out_edges)
 }
 
-/// `` — render blocks + edges. Returns clicked
+/// `` - render blocks + edges. Returns clicked
 /// block start VA if any so the caller can Go To in Listing.
 ///
 /// `focused_va` is drawn with a highlighted stroke so the current cursor

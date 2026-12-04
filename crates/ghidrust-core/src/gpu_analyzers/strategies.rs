@@ -248,7 +248,7 @@ pub fn merge_seeds_into_program(
             prog.analysis.functions.len()
         }
         GpuStrategyClass::PtrChain => {
-            // Do not deposit empty AddressTableInfo stubs — CPU "Create Address Tables"
+            // Do not deposit empty AddressTableInfo stubs - CPU "Create Address Tables"
             // owns full pointer-run recovery. Report seed hit count only.
             let _ = (hits, map, hay, prog);
             hits.len()
@@ -431,7 +431,7 @@ pub fn seeds_equal(cpu_hits: &[u32], gpu_total: usize, gpu_hits: &[u32]) -> bool
         return false;
     }
     if gpu_total > MAX_HITS as usize {
-        // Buffer capped — count match only
+        // Buffer capped - count match only
         return true;
     }
     let mut a = cpu_hits.to_vec();

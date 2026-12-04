@@ -9,7 +9,7 @@
 
 /// One point of interest in a program.
 ///
-/// Kept minimal — VA only. Multi-program tools will need a program id later.
+/// Kept minimal - VA only. Multi-program tools will need a program id later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NavLocation {
     pub va: u64,

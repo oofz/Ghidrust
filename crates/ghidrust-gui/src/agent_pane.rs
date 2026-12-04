@@ -1,8 +1,8 @@
-//! Grok Build pane — hosts the real Grok TUI via an in-tree PTY (`grok_term`).
+//! Grok Build pane - hosts the real Grok TUI via an in-tree PTY (`grok_term`).
 //!
 //! Thin glue only: find/install `grok`, write MCP + skill + context files, then
 //! spawn the binary in the project directory. Slash commands, models, /goal,
-//! sessions — all come from Grok itself.
+//! sessions - all come from Grok itself.
 
 use crate::grok_term::{self, GrokTermSession};
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -34,7 +34,7 @@ pub struct GrokPaneState {
     pub version_probe: Option<String>,
     /// Status line under the toolbar (e.g. "session ended").
     pub status: Option<String>,
-    /// True while the embedded TUI owns the keyboard — listing hotkeys (G, L, …)
+    /// True while the embedded TUI owns the keyboard - listing hotkeys (G, L, …)
     /// must not fire.
     pub keyboard_captured: bool,
     /// Set after Start/Restart so the next paint focuses the terminal.
@@ -153,7 +153,7 @@ fn prepare_grok_project(
     })?;
     write_ghidrust_agent_files(project_root, facts)?;
     // Checklist is fail-loud in the Grok pane UI (red rows); do not abort Start
-    // after files were written — agents still need the TUI.
+    // after files were written - agents still need the TUI.
     let _ = start_checklist(project_root);
     Ok(())
 }
@@ -170,18 +170,18 @@ fn write_ghidrust_agent_files(project_root: &Path, facts: &ProgramFacts) -> Resu
         .build();
     std::fs::write(grok_dir.join("ghidrust-context.md"), &context).map_err(|e| e.to_string())?;
 
-    // AGENTS.md — Grok Build reads this on session start in the project cwd.
+    // AGENTS.md - Grok Build reads this on session start in the project cwd.
     let agents = format!(
         "# Ghidrust agent\n\n\
          You are Ghidrust's in-GUI reverse-engineering copilot.\n\
          The user is running Ghidrust with a project open at this working directory.\n\
-         Use the `ghidrust` MCP server (see `.grok/mcp.json`) for all analysis — \
+         Use the `ghidrust` MCP server (see `.grok/mcp.json`) for all analysis - \
          never invent addresses, symbols, or decompile output.\n\
          Read `.grok/ghidrust-context.md` for live program facts and \
          `.grok/skills/ghidrust/SKILL.md` for the full tool catalog.\n\n\
          If a project file has saved analysis but nothing is loaded in the GUI, \
          say so and use MCP `load` with `project` + `file_id` (or absolute `path`) \
-         from the facts JSON — never invent addresses.\n"
+         from the facts JSON - never invent addresses.\n"
     );
     std::fs::write(project_root.join("AGENTS.md"), agents).map_err(|e| e.to_string())?;
     Ok(())
@@ -216,7 +216,7 @@ fn first_line(text: &str) -> &str {
 /// Status for the pre-session bar.
 ///
 /// "Grok ready" (plus a probed version) or "Grok not found". A real blocker
-/// — missing binary, skill write failure, or the last start error — is one
+/// - missing binary, skill write failure, or the last start error - is one
 /// sentence. MCP / AGENTS.md / context rows are written by Start and are not
 /// listed.
 fn grok_status_line(state: &GrokPaneState) -> GrokStatusLine {

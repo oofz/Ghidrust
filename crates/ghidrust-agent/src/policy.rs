@@ -1,21 +1,21 @@
-//! Agent execution mode — enforced in the tool bridge, not the prompt.
+//! Agent execution mode - enforced in the tool bridge, not the prompt.
 //!
 //! The mode is a hard gate on which Ghidrust tools the sidecar is allowed to
 //! call. A rogue LLM cannot bypass it because [`AgentMode::is_destructive_allowed`]
 //! is checked before the child's `tools/call` is dispatched to the local MCP
 //! server. `airgap` mode disables the pane entirely so no child is spawned and
-//! no network traffic can leave the process — matching Ghidrust's airgap-safe
+//! no network traffic can leave the process - matching Ghidrust's airgap-safe
 //! CLI baseline.
 
 use serde::{Deserialize, Serialize};
 
-/// Session-wide policy — persisted per project alongside the audit log.
+/// Session-wide policy - persisted per project alongside the audit log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentMode {
     /// Pane disabled; no `grok` child spawned; no network traffic possible.
     Airgap,
     /// Non-destructive tools only (`load`, `disassemble`, `list_*`, `decompile`,
-    /// `get_xrefs_*`, `rtti`, `analyze` — all read-only).
+    /// `get_xrefs_*`, `rtti`, `analyze` - all read-only).
     ReadOnly,
     /// All tools allowed but destructive calls (`rename_*`, `set_comment`,
     /// `apply_patch`, `project_*` writes) go through the GUI approval strip.
@@ -42,7 +42,7 @@ impl AgentMode {
         matches!(self, AgentMode::Full)
     }
 
-    /// Default mode for a fresh session — read-only so nothing is written
+    /// Default mode for a fresh session - read-only so nothing is written
     /// without the user opting up to `Full`.
     pub const fn default_session() -> Self {
         AgentMode::ReadOnly

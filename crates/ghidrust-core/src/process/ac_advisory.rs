@@ -1,4 +1,4 @@
-//! Anti-cheat / protection advisory (name heuristics only — no stealth).
+//! Anti-cheat / protection advisory (name heuristics only - no stealth).
 
 use serde::{Deserialize, Serialize};
 
@@ -66,7 +66,7 @@ pub fn scan_modules_for_ac(module_names: &[impl AsRef<str>]) -> AcAdvisory {
     let suspected = !matched.is_empty();
     let message = if suspected {
         format!(
-            "advisory: process modules look like anti-cheat/protection ({}); debug attach may fail with access_denied — no stealth features",
+            "advisory: process modules look like anti-cheat/protection ({}); debug attach may fail with access_denied - no stealth features",
             matched.join(", ")
         )
     } else {

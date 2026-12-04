@@ -49,10 +49,10 @@ pub fn arch_mode_from_pe_machine(machine: u16) -> Option<(Arch, Mode)> {
         0x014d => Some((Arch::Alpha, Mode::LITTLE_ENDIAN)), // IMAGE_FILE_MACHINE_ALPHA
         0x014f => Some((Arch::Alpha, Mode::LITTLE_ENDIAN)), // IMAGE_FILE_MACHINE_ALPHA64
         0x0169 => Some((Arch::Sparc, Mode::V9)),            // IMAGE_FILE_MACHINE_SPARC64 (approx)
-        0x01d3 => Some((Arch::M68k, Mode::LITTLE_ENDIAN)),  // AM33 — m68k family bucket
+        0x01d3 => Some((Arch::M68k, Mode::LITTLE_ENDIAN)),  // AM33 - m68k family bucket
         0x014e => Some((Arch::Sparc, Mode::V9)),
         0x01a2 | 0x01a3 | 0x01a6 | 0x01a8 => Some((Arch::Sh, Mode::LITTLE_ENDIAN)),
-        0x01df => Some((Arch::Sysz, Mode::LITTLE_ENDIAN)), // SH4 — bucket for sysz-class BE hosts
+        0x01df => Some((Arch::Sysz, Mode::LITTLE_ENDIAN)), // SH4 - bucket for sysz-class BE hosts
         _ => None,
     }
 }

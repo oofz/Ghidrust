@@ -137,7 +137,7 @@ pub struct TextHit {
     pub text: String,
 }
 
-/// Search → For Scalars — every scalar literal that appears in an operand
+/// Search → For Scalars - every scalar literal that appears in an operand
 /// within `[min, max]`.
 ///
 /// `ScalarSearchPlugin` lists every scalar operand and lets the user
@@ -226,7 +226,7 @@ fn format_scalar(v: i64) -> String {
     }
 }
 
-/// Search → For Instruction Patterns — every listing row whose mnemonic
+/// Search → For Instruction Patterns - every listing row whose mnemonic
 /// matches `mnemonic_glob` (case-insensitive substring match) and whose
 /// operands contain `operand_substr` (empty = don't filter).
 ///
@@ -263,7 +263,7 @@ pub fn search_instruction_patterns(
     hits
 }
 
-/// Search → For Address Tables — every analyzer-recovered pointer table.
+/// Search → For Address Tables - every analyzer-recovered pointer table.
 pub fn address_table_hits(prog: &Program) -> Vec<TextHit> {
     prog.analysis
         .address_tables

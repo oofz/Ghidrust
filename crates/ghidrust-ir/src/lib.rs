@@ -1,6 +1,6 @@
 //! Architecture-neutral **pcode-like IR** for the Ghidrust decompile pipeline.
 //!
-//! Inspired by ’s `PcodeOp` / `Varnode` model (reference only — reimplemented
+//! Inspired by ’s `PcodeOp` / `Varnode` model (reference only - reimplemented
 //! in-tree). This crate owns the type surface; SSA, structuring, and emit live
 //! elsewhere.
 //!
@@ -10,7 +10,7 @@
 //!   Unhandled ISA semantics can use [`OpCode::Unimplemented`] until lift coverage grows.
 //! - **Varnodes** name a location (`AddrSpace` + offset + size). Constants use
 //!   [`AddrSpace::Constant`]; temps use [`AddrSpace::Unique`].
-//! - **Basic blocks** are placeholders for CFG construction — not yet wired to SSA.
+//! - **Basic blocks** are placeholders for CFG construction - not yet wired to SSA.
 
 use serde::{Deserialize, Serialize};
 
@@ -95,9 +95,9 @@ impl Varnode {
 pub enum OpCode {
     /// `out = in0`
     Copy,
-    /// `out = *(in0)` — load from address in0 (address space defaults to RAM).
+    /// `out = *(in0)` - load from address in0 (address space defaults to RAM).
     Load,
-    /// `*(in0) = in1` — store to address in0.
+    /// `*(in0) = in1` - store to address in0.
     Store,
     /// `out = in0 + in1` (two's-complement).
     IntAdd,
@@ -157,9 +157,9 @@ pub enum OpCode {
     CBranch,
     /// Computed / indirect branch (input 0 = target varnode).
     BranchInd,
-    /// `call in0` — direct call (input 0 = target const/addr).
+    /// `call in0` - direct call (input 0 = target const/addr).
     Call,
-    /// `call [in0]` — indirect call.
+    /// `call [in0]` - indirect call.
     CallInd,
     /// Return from call (optional return value in inputs).
     Return,
@@ -169,25 +169,25 @@ pub enum OpCode {
     Pop,
     /// No-op / hint. Preserved so structural passes see the instruction.
     Nop,
-    /// Architectural trap (`int3`, `hlt`, `ud2`) — modelled explicitly so
+    /// Architectural trap (`int3`, `hlt`, `ud2`) - modelled explicitly so
     /// SSA/structuring can decide whether the block terminates. Consumers
     /// treat this as an opaque side-effect with no def.
     Trap,
-    /// `out = concat(in0, in1)` — `PIECE`: joins two subwords into a
+    /// `out = concat(in0, in1)` - `PIECE`: joins two subwords into a
     /// wider value. `in0` is the high half, `in1` is the low half, and
     /// `out.size == in0.size + in1.size`.
     Piece,
     /// `out = in0 >> (in1 * 8)` truncated to `out.size`
     /// `SUBPIECE`. `in1` names the byte offset from the LSB.
     Subpiece,
-    /// `out = in0 + in1 * <element size>` — `PTRADD`. Semantically
+    /// `out = in0 + in1 * <element size>` - `PTRADD`. Semantically
     /// identical to `IntAdd` for byte arithmetic but preserves the "array
     /// index" shape so type recovery / emit can print `p[i]`.
     Ptradd,
-    /// `out = (T)in0` — `CAST`. Bit-preserving reinterpretation
+    /// `out = (T)in0` - `CAST`. Bit-preserving reinterpretation
     /// used when Stage-1 emit needs to insert an explicit `(uint32_t)`.
     Cast,
-    /// ISA op not yet lifted — mnemonic preserved in [`PcodeOp::note`].
+    /// ISA op not yet lifted - mnemonic preserved in [`PcodeOp::note`].
     Unimplemented,
 }
 
@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn opcode_set_contains_new_arith_and_bool_ops() {
-        // Guard against accidental enum churn — pin the new op families.
+        // Guard against accidental enum churn - pin the new op families.
         for op in [
             OpCode::IntMult,
             OpCode::IntLeft,

@@ -1,8 +1,8 @@
 //! Non-blocking background OS worker jobs for the GPUI shell.
 //!
-//! Heavy work — Auto Analysis, binary loading/project import, decompilation,
+//! Heavy work - Auto Analysis, binary loading/project import, decompilation,
 //! pane/reverse cache scanning, whole-binary searches, and live debugger
-//! process/stop queries — runs on named OS worker threads and streams progress
+//! process/stop queries - runs on named OS worker threads and streams progress
 //! back via `std::sync::mpsc` channels. The GPUI UI thread only polls channels
 //! via non-blocking `try_recv()` and repaints with `cx.notify()`.
 
@@ -1655,7 +1655,7 @@ fn run_gpu_batch_worker(
                 summary: if report.hardware_gpu {
                     format!("Detected device: {} ({})", report.adapter, report.api)
                 } else {
-                    "CPU fallback — no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU".into()
+                    "CPU fallback: no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU".into()
                 },
                 fallback_reason: report.fallback_reason.clone(),
             };

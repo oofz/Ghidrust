@@ -1,6 +1,6 @@
 //! egui Style/Visuals compiler for [`ghidrust_core::ThemeSpec`] packs.
 //!
-//! One path for every appearance — swap designs by editing packs in
+//! One path for every appearance - swap designs by editing packs in
 //! `ghidrust_core::theme_spec`, not by forking this file.
 
 use eframe::egui::{self, Color32, Margin, RichText, Shadow, Visuals};

@@ -64,18 +64,18 @@ pub fn network_info() -> NetworkInfo {
 /// Honest reason when inline block is unavailable (Wave 6 stretch).
 pub fn inline_block_reason() -> &'static str {
     if inline_block_allowed() {
-        "GHIDRUST_NET_INLINE enabled — optional inline block policy is on for this process"
+        "GHIDRUST_NET_INLINE enabled - optional inline block policy is on for this process"
     } else {
-        "Inline block disabled — set GHIDRUST_NET_INLINE=1 (or true) to opt in; off by default"
+        "Inline block disabled - set GHIDRUST_NET_INLINE=1 (or true) to opt in; off by default"
     }
 }
 
 /// IPS toggle honesty: unelevated hosts cannot install WFP filters.
 pub fn ips_toggle_reason(elevated: bool) -> &'static str {
     if !elevated {
-        "privilege_required — run elevated to enable Wave-1 WFP/ALE IPS"
+        "privilege_required - run elevated to enable Wave-1 WFP/ALE IPS"
     } else if ghidrust_net_enforce::ips_enabled() {
-        "IPS on — drop actions may block new connections (reversible). Quarantine still needs a click."
+        "IPS on - drop actions may block new connections (reversible). Quarantine still needs a click."
     } else {
         "IPS off (default). Enable to block new connections on drop; files never auto-move."
     }
@@ -591,7 +591,7 @@ impl NetworkState {
             DecompileRow::Conn(i) => self.connections.get(i).and_then(|c| c.image_path.clone()),
         };
         let Some(path) = path else {
-            self.last_error = Some("no owner image on this row — cannot decompile".into());
+            self.last_error = Some("no owner image on this row - cannot decompile".into());
             return;
         };
         self.pending_load_path = Some(path.clone());
@@ -657,7 +657,7 @@ impl NetworkState {
     pub fn set_ips_policy(&mut self, on: bool) -> Result<(), String> {
         if on && !self.ips_elevated && !ghidrust_net_enforce::ips_enabled() {
             return Err(
-                "privilege_required — run ghidrust-gui as Administrator to enable IPS".into(),
+                "privilege_required - run ghidrust-gui as Administrator to enable IPS".into(),
             );
         }
         ghidrust_net_enforce::set_ips_enabled(&self.ips_policy_dir(), on)?;
@@ -672,7 +672,7 @@ impl NetworkState {
         }
         if on && !self.ips_elevated {
             return Err(
-                "privilege_required — run ghidrust-gui as Administrator to enable auto-quarantine"
+                "privilege_required - run ghidrust-gui as Administrator to enable auto-quarantine"
                     .into(),
             );
         }
@@ -803,7 +803,7 @@ impl NetworkState {
             return Err("no remote peer".into());
         }
         if self.enforcer_override.is_none() && !self.ips_elevated {
-            return Err("privilege_required — run ghidrust-gui as Administrator to block".into());
+            return Err("privilege_required - run ghidrust-gui as Administrator to block".into());
         }
         let proto = proto.to_string();
         let ip = ip.to_string();
@@ -838,7 +838,7 @@ impl NetworkState {
             return Err("block program requires a confident owner that is not allowlisted".into());
         }
         if self.enforcer_override.is_none() && !self.ips_elevated {
-            return Err("privilege_required — run ghidrust-gui as Administrator to block".into());
+            return Err("privilege_required - run ghidrust-gui as Administrator to block".into());
         }
         let path = path.to_string();
         let result = self.with_enforcer(|enf| -> Result<(Vec<String>, bool), String> {
@@ -909,7 +909,7 @@ impl NetworkState {
                         self.dig_result = Some(job.result.clone());
                         self.dig_job = Some(job);
                         self.status = if attach_live {
-                            "Closed-loop dig ok — attach_live: open Debugger to attach".into()
+                            "Closed-loop dig ok - attach_live: open Debugger to attach".into()
                         } else {
                             "Closed-loop dig ok".into()
                         };
@@ -1101,7 +1101,7 @@ impl NetworkState {
         if let Some(f) = hint.flow_ref {
             self.dig_flow_ref = f;
         }
-        // Hint came from a new Connections/Flows/Alerts Dig — stale plan/result must go.
+        // Hint came from a new Connections/Flows/Alerts Dig - stale plan/result must go.
         self.clear_dig_outputs();
         self.last_error = None;
     }
@@ -1168,7 +1168,7 @@ impl NetworkState {
         });
         self.focus_tab(NetworkPane::Dig);
         let Some(path) = path else {
-            self.last_error = Some("Alert has no owner path — set Dig path then Dig again".into());
+            self.last_error = Some("Alert has no owner path - set Dig path then Dig again".into());
             return;
         };
         // apply_hint already cleared dig outputs; keep them clear until the worker finishes.
@@ -1688,7 +1688,7 @@ impl NetworkState {
             .clone()
             .or_else(|| nonempty(&self.capture_replay));
         let Some(path) = path else {
-            self.last_error = Some("No capture out_path — start capture or pick replay".into());
+            self.last_error = Some("No capture out_path - start capture or pick replay".into());
             return;
         };
         self.run_detect_on_path(Path::new(&path));
@@ -1756,7 +1756,7 @@ impl NetworkState {
                 .cmp(&a.severity)
                 .then(b.timestamp_ms.cmp(&a.timestamp_ms))
         });
-        // Always replace — keeping old rows when the buffer is empty hid a second refresh.
+        // Always replace - keeping old rows when the buffer is empty hid a second refresh.
         self.alerts = alerts;
         self.selected_alert = None;
         self.status = format!("Alerts buffer: {}", self.alerts.len());
@@ -1773,7 +1773,7 @@ impl NetworkState {
                 self.status = "Playbook compiled".into();
             }
             Err(e) => {
-                // Fields changed / invalid — do not keep the previous plan on screen.
+                // Fields changed / invalid - do not keep the previous plan on screen.
                 self.dig_plan = None;
                 self.last_error = Some(e);
             }
@@ -1818,7 +1818,7 @@ impl NetworkState {
             self.pending_load_path = Some(p);
             self.status = "Open in Listing requested".into();
         } else {
-            self.last_error = Some("Dig path empty — cannot open Listing".into());
+            self.last_error = Some("Dig path empty - cannot open Listing".into());
         }
     }
 
@@ -1865,7 +1865,7 @@ impl NetworkState {
     /// Copy/reveal capture export path; returns the path string for clipboard.
     pub fn reveal_export_path(&mut self) -> Result<String, String> {
         let Some(path) = self.export_path() else {
-            return Err("No capture out_path — start capture or set replay path".into());
+            return Err("No capture out_path - start capture or set replay path".into());
         };
         let p = PathBuf::from(&path);
         if !p.exists() {
@@ -2537,7 +2537,7 @@ fn render_connections(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
     ui.horizontal(|ui| {
         if ui
             .add_enabled(!busy, egui::Button::new("Refresh").small())
-            .on_hover_text("Owner-first sockets — Dig fills NetHint from the selected row.")
+            .on_hover_text("Owner-first sockets - Dig fills NetHint from the selected row.")
             .clicked()
         {
             state.refresh_connections();
@@ -2626,7 +2626,7 @@ fn render_connections(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
                     ui.small(RichText::new("Conf").strong());
                     ui.end_row();
                     if state.connections.is_empty() {
-                        ui.label(RichText::new("(empty — Refresh)").small().color(muted));
+                        ui.label(RichText::new("(empty - Refresh)").small().color(muted));
                         ui.end_row();
                     }
                     let rows: Vec<(usize, ConnectionView)> =
@@ -2641,7 +2641,7 @@ fn render_connections(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
                         ui.monospace(RichText::new(&c.remote).small());
                         ui.small(&c.state);
                         ui.small(c.pid.to_string());
-                        ui.monospace(RichText::new(c.image_path.as_deref().unwrap_or("—")).small());
+                        ui.monospace(RichText::new(c.image_path.as_deref().unwrap_or("-")).small());
                         ui.small(format!(
                             "{}/{}",
                             conf_badge(c.pid_confidence),
@@ -2657,7 +2657,7 @@ fn render_connections(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
         ui.small(format!(
             "owner  pid={}  image={}  conf={}/{}",
             o.pid,
-            o.image_path.as_deref().unwrap_or("—"),
+            o.image_path.as_deref().unwrap_or("-"),
             conf_badge(o.pid_confidence),
             conf_badge(o.image_confidence)
         ));
@@ -2807,8 +2807,8 @@ fn render_capture(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
             info.session_id,
             info.running,
             info.bytes_written,
-            state.capture_backend.as_deref().unwrap_or("—"),
-            info.out_path.as_deref().unwrap_or("—")
+            state.capture_backend.as_deref().unwrap_or("-"),
+            info.out_path.as_deref().unwrap_or("-")
         ));
     } else {
         ui.small(RichText::new("No capture session.").color(muted));
@@ -2874,10 +2874,10 @@ fn render_capture(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
                             f.owner
                                 .as_ref()
                                 .and_then(|o| o.image_path.as_deref())
-                                .unwrap_or("—"),
+                                .unwrap_or("-"),
                         );
                         ui.label(format!("{}/{}", f.bytes_tx, f.bytes_rx));
-                        ui.small(f.flow_id.as_deref().unwrap_or("—"));
+                        ui.small(f.flow_id.as_deref().unwrap_or("-"));
                         ui.end_row();
                     }
                 });
@@ -2901,7 +2901,7 @@ fn render_ips_strip(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
                     &state.ids_et_label
                 },
                 if state.ids_capture_note.is_empty() {
-                    "—"
+                    "-"
                 } else {
                     &state.ids_capture_note
                 }
@@ -2928,7 +2928,7 @@ fn render_ips_strip(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
         let aq_hover = if can_aq {
             "On drop with a known image, wrap into the GRNQ vault. Default off."
         } else if !state.ips_elevated {
-            "privilege_required — run as Administrator"
+            "privilege_required - run as Administrator"
         } else {
             "requires IPS"
         };
@@ -2954,7 +2954,7 @@ fn render_ips_strip(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
         let mut drill = false;
         ui.add_enabled_ui(false, |ui| {
             ui.checkbox(&mut drill, "Auto-drill")
-                .on_hover_text("Phase 3 — Grok summary + fingerprints");
+                .on_hover_text("Phase 3 - Grok summary + fingerprints");
         });
         state.auto_drill = false;
     });
@@ -3002,7 +3002,7 @@ fn render_block_buttons(
     program: Option<(String, Confidence, u32)>,
 ) {
     let elevated = state.ips_elevated || state.enforcer_override.is_some();
-    let priv_hover = "privilege_required — run as Administrator to block";
+    let priv_hover = "privilege_required - run as Administrator to block";
     let peer_ok = peer.is_some();
     if ui
         .add_enabled(
@@ -3196,9 +3196,9 @@ fn render_alerts(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
                             a.owner
                                 .as_ref()
                                 .and_then(|o| o.image_path.as_deref())
-                                .unwrap_or("—"),
+                                .unwrap_or("-"),
                         );
-                        ui.small(a.host.as_deref().or(a.ioc.as_deref()).unwrap_or("—"));
+                        ui.small(a.host.as_deref().or(a.ioc.as_deref()).unwrap_or("-"));
                         ui.small(&a.id);
                         ui.end_row();
                     }
@@ -3226,7 +3226,7 @@ fn render_alerts(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
                         ui.monospace(format!(
                             "owner pid={} path={}",
                             o.pid,
-                            o.image_path.as_deref().unwrap_or("—")
+                            o.image_path.as_deref().unwrap_or("-")
                         ));
                     }
                     if let Some(fk) = &a.flow_key {
@@ -3291,7 +3291,7 @@ fn render_alerts(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
     if !state.vault_items.is_empty() {
         ui.separator();
         ui.small(
-            RichText::new("Quarantine vault — Restore decrypts to the original path").color(muted),
+            RichText::new("Quarantine vault - Restore decrypts to the original path").color(muted),
         );
         let items: Vec<_> = state.vault_items.clone();
         for v in items {
@@ -3310,13 +3310,13 @@ fn render_alerts(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
 
 fn render_rules(state: &mut NetworkState, ui: &mut Ui, muted: Color32) {
     ui.small(
-        RichText::new("GNR / ET Open pack — Check before Detect. Default: rules/ghidrust-minimal.rules + active ET pack")
+        RichText::new("GNR / ET Open pack - Check before Detect. Default: rules/ghidrust-minimal.rules + active ET pack")
             .color(muted),
     );
     ui.horizontal(|ui| {
         if ui
             .button("Install mini ET Open")
-            .on_hover_text("Offline fixture pack — enough to fire SID 2000002 on et-http-gate.bin")
+            .on_hover_text("Offline fixture pack - enough to fire SID 2000002 on et-http-gate.bin")
             .clicked()
         {
             match state.install_et_open_mini() {
@@ -3682,7 +3682,7 @@ mod tests {
         let mut st = NetworkState::default();
         st.pivots.dns_qnames.push("old.example".into());
         st.capture_replay = "Z:\\missing\\nope.grncap".into();
-        // Path exists check is only "Some(path)" — worker will fail; pivots must already be empty.
+        // Path exists check is only "Some(path)" - worker will fail; pivots must already be empty.
         st.extract_pivots_from_capture();
         assert!(
             st.pivots.dns_qnames.is_empty(),
@@ -3714,7 +3714,7 @@ mod tests {
         let pe = fixture_pe();
         st.run_detect_on_path(&pe);
         if st.last_error.is_some() && !st.is_network_busy() {
-            // Rules missing — job never started; clear only happens when enqueue succeeds.
+            // Rules missing - job never started; clear only happens when enqueue succeeds.
             return;
         }
         assert!(st.is_network_busy());
@@ -3814,7 +3814,7 @@ mod tests {
     fn execute_dig_recompiles_from_current_fields_not_stale_plan() {
         let pe = fixture_pe();
         let mut st = NetworkState::default();
-        // Stale plan pointing at a missing path — must not be reused.
+        // Stale plan pointing at a missing path - must not be reused.
         st.dig_plan = Some(
             compile_playbook(&NetHint {
                 path: Some("Z:\\stale\\missing.exe".into()),
@@ -4075,7 +4075,7 @@ mod tests {
         // Raw PE is accepted as a single synthetic frame blob by read_frames.
         st.run_detect_on_path(&pe);
         if st.last_error.is_some() && !st.is_network_busy() {
-            // Rules missing in weird layouts — still a structured error.
+            // Rules missing in weird layouts - still a structured error.
             assert!(!st.last_error.as_ref().unwrap().is_empty());
             return;
         }
@@ -4188,7 +4188,7 @@ mod tests {
         st.refresh_connections();
         assert!(st.is_network_busy());
         drain_job(&mut st);
-        // Platform may error or return rows — either is fine; job must clear.
+        // Platform may error or return rows - either is fine; job must clear.
         assert!(!st.is_network_busy());
         if st.last_error.is_none() {
             assert!(st.status.starts_with("Connections:"));

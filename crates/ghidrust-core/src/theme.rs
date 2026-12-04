@@ -1,19 +1,19 @@
 //! Appearance themes as swappable **ThemeSpec** packs (Material 3 structure).
 //!
 //! Families:
-//! - **Quiet** — neutral warm-gray workspace, one periwinkle accent (default).
-//! - **Classic Ghidrust** — historical purple seed + derived M3 surface ladder.
-//! - **Modern** — Google Material 3 baseline color roles (light + dark).
-//! - **Future Console** — Amber Console CRT / neon tokens (see module notes).
+//! - **Quiet** - neutral warm-gray workspace, one periwinkle accent (default).
+//! - **Classic Ghidrust** - historical purple seed + derived M3 surface ladder.
+//! - **Modern** - Google Material 3 baseline color roles (light + dark).
+//! - **Future Console** - Amber Console CRT / neon tokens (see module notes).
 //!
 //! Design model (industry-standard token layers):
-//! 1. **Color scheme** — M3 roles (`M3Tokens`)
-//! 2. **Shape** — corner radius + stroke (on color scheme for caller compat)
-//! 3. **Density** — spacing / padding
-//! 4. **State layers** — hover / pressed / selection (data, not GUI `match` arms)
-//! 5. **Elevation** — popup shadow level
-//! 6. **Motion** — animation duration
-//! 7. **Semantics** — status + syntax accents for panes
+//! 1. **Color scheme** - M3 roles (`M3Tokens`)
+//! 2. **Shape** - corner radius + stroke (on color scheme for caller compat)
+//! 3. **Density** - spacing / padding
+//! 4. **State layers** - hover / pressed / selection (data, not GUI `match` arms)
+//! 5. **Elevation** - popup shadow level
+//! 6. **Motion** - animation duration
+//! 7. **Semantics** - status + syntax accents for panes
 //!
 //! Swap a design by editing a pack in [`theme_spec`]; the GUI compiles any pack
 //! through one Style/Visuals path.
@@ -267,7 +267,7 @@ impl ThemeDensity {
     /// Classic + Modern comfortable Fib desktop density.
     pub const FIB_DESKTOP: Self = Self::shared_chrome([FibScale::LG, FibScale::MD]);
 
-    /// Future Console — same Fib ladder, larger soft-key padding.
+    /// Future Console - same Fib ladder, larger soft-key padding.
     pub const FIB_CONSOLE: Self = Self::shared_chrome([FibScale::XL, FibScale::LG]);
 }
 
@@ -335,11 +335,11 @@ pub struct ThemeMotion {
 }
 
 impl ThemeMotion {
-    /// Material short-2 ≈ 150ms — standard control feedback.
+    /// Material short-2 ≈ 150ms - standard control feedback.
     pub const SHORT2: Self = Self {
         animation_time: 0.15,
     };
-    /// Material medium-1 ≈ 200ms — slightly softer chrome.
+    /// Material medium-1 ≈ 200ms - slightly softer chrome.
     pub const MEDIUM1: Self = Self {
         animation_time: 0.20,
     };
@@ -373,7 +373,7 @@ impl ThemeSemantics {
         syntax_comment: [0x81, 0xC7, 0x84],
     };
 
-    /// Light-scheme syntax — deeper chroma for contrast on pale surfaces.
+    /// Light-scheme syntax - deeper chroma for contrast on pale surfaces.
     pub const LIGHT_CODE: Self = Self {
         ok: [0x2E, 0x7D, 0x32],
         warn: [0xF5, 0x7C, 0x00],
@@ -400,7 +400,7 @@ impl ThemeSemantics {
     };
 }
 
-/// Complete swappable theme pack — edit this (or add a pack) to change a design.
+/// Complete swappable theme pack - edit this (or add a pack) to change a design.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ThemeSpec {
     pub colors: M3Tokens,
@@ -532,7 +532,7 @@ fn tonal_step(rgb: [u8; 3], delta: i16) -> [u8; 3] {
     ]
 }
 
-/// Quiet — dark is the design. Light is the same hues lifted into gray.
+/// Quiet - dark is the design. Light is the same hues lifted into gray.
 fn quiet_colors(mode: ThemeMode) -> M3Tokens {
     match mode {
         ThemeMode::Dark => {
@@ -628,7 +628,7 @@ fn quiet_colors(mode: ThemeMode) -> M3Tokens {
     }
 }
 
-/// Classic — frozen brand seeds with a derived M3 surface container ladder.
+/// Classic - frozen brand seeds with a derived M3 surface container ladder.
 fn classic_colors(mode: ThemeMode) -> M3Tokens {
     match mode {
         ThemeMode::Dark => {
@@ -800,10 +800,10 @@ fn modern_colors(mode: ThemeMode) -> M3Tokens {
     }
 }
 
-/// Future Console — Amber Console tokens from
+/// Future Console - Amber Console tokens from
 /// `https://github.com/DutchDiederik/AmberConsole` `src/tokens/colors.css`.
 ///
-/// Copyright (c) 2026, Diederik — https://diederik.blog
+/// Copyright (c) 2026, Diederik - https://diederik.blog
 /// Licensed under the BSD 3-Clause License (see Amber Console LICENSE).
 ///
 /// Mapping:

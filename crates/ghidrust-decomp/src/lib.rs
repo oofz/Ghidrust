@@ -9,7 +9,7 @@
 //! | Stage | What it emits | Status |
 //! |-------|----------------|--------|
 //! | **Stage-0** | Linear insns → basic blocks + branch edges → mnemonic-style pseudo-C. | Regression oracle (not the product default). |
-//! | **Stage-0.5** ([`ir_emit`]) | Same block/edge shape but statements come from lifted [`ghidrust_ir`] ops via [`ghidrust_lift`]. Recognises `xor a,a`, `mov reg,reg`, augmented-assign, `push`/`pop`, direct `call`, and flag-driven `jcc`. Unlifted instructions fall back to Stage-0 scaffolding — never fabricated. | Opt-in via [`decompile_instructions_ir`] / [`decompile_ir_at`]. |
+//! | **Stage-0.5** ([`ir_emit`]) | Same block/edge shape but statements come from lifted [`ghidrust_ir`] ops via [`ghidrust_lift`]. Recognises `xor a,a`, `mov reg,reg`, augmented-assign, `push`/`pop`, direct `call`, and flag-driven `jcc`. Unlifted instructions fall back to Stage-0 scaffolding; never fabricated. | Opt-in via [`decompile_instructions_ir`] / [`decompile_ir_at`]. |
 //! | **Stage-1 (SSA-C)** ([`stage1`]) | Full pipeline: [`ghidrust_ssa::build_ssa`] rename → [`ghidrust_structure::structure_function`] regions (`if`/`while`/`do-while`/`loop`) → [`ghidrust_types::recover`] locals/params → expression-folded typed pseudo-C + emit tokens. Falls back to `goto` for irreducible/unlifted regions. | **Product default** via [`decompile_instructions_stage1`] / [`decompile_stage1_at`]. |
 //!
 //! ## GPU-resident path (`gpu_decompile`)
@@ -71,7 +71,7 @@ pub fn structure_hints_from(prog: &Program) -> StructureHints {
 /// Convert a recovered [`Stage1Result`]'s [`ghidrust_types::FunctionSignature`]
 /// into the shape `ghidrust_core::ProgramEdits` expects for
 /// `commit_params` / `commit_return_type`. Returns
-/// `(return_type_c, parameters_c, locals_c)` — each already rendered as a
+/// `(return_type_c, parameters_c, locals_c)`, each already rendered as a
 /// C declaration string ("`uint32_t param_1`", "`struct s_1* param_2`", …).
 ///
 /// Meant to be called from the GUI's `Decompiler → Commit Params/Return`
@@ -168,7 +168,7 @@ pub fn decompile_instructions(
             blocks: Vec::new(),
             edges: Vec::new(),
             pseudo_c: format!(
-                "// function at {entry:#x}\n// empty region — no instructions recovered\n"
+                "// function at {entry:#x}\n// empty region: no instructions recovered\n"
             ),
             insn_count: 0,
         };
@@ -212,7 +212,7 @@ pub fn decompile_entry(prog: &Program, max_insns: usize) -> ghidrust_core::Resul
     decompile_at(prog, va, max_insns)
 }
 
-/// **Stage-0.5** decompile — same Stage-0 block/edge structure but the
+/// **Stage-0.5** decompile: same Stage-0 block/edge structure but the
 /// `pseudo_c` field is emitted from lifted IR (see [`ir_emit`]). Coverage
 /// stats are attached so callers can gate future SSA passes on "enough lift
 /// coverage".
@@ -257,7 +257,7 @@ pub fn decompile_ir_at(
     Ok(decompile_instructions_ir(name, va, &insns))
 }
 
-/// **Stage-1** decompile — runs the full SSA → structure → types pipeline
+/// **Stage-1** decompile: runs the full SSA → structure → types pipeline
 /// and returns the enriched [`DecompileResult`] plus the [`Stage1Result`]
 /// (SSA, region tree, type recovery, lift coverage). The result's
 /// `pseudo_c` is the Stage-1 text; the underlying block list matches Stage-0
@@ -321,6 +321,21 @@ pub fn decompile_stage1_at(
     max_insns: usize,
     conv: CallConv,
 ) -> ghidrust_core::Result<(DecompileResult, Stage1Result)> {
+    let hints = structure_hints_from(prog);
+    let emit_hints = EmitHints::from_program(prog);
+    decompile_stage1_at_with_hints(prog, va, max_insns, conv, &hints, &emit_hints)
+}
+
+/// Program-level Stage-1 decompile reusing precomputed [`StructureHints`] and [`EmitHints`].
+/// Avoids rebuilding call/import/RTTI tables per function during batch decompilation.
+pub fn decompile_stage1_at_with_hints(
+    prog: &Program,
+    va: u64,
+    max_insns: usize,
+    conv: CallConv,
+    hints: &StructureHints,
+    base_emit_hints: &EmitHints,
+) -> ghidrust_core::Result<(DecompileResult, Stage1Result)> {
     let insns = disassemble_range(prog, va, max_insns)?;
     let name = prog
         .display_function_name_at(va)
@@ -332,33 +347,42 @@ pub fn decompile_stage1_at(
                 .map(|f| f.name.clone())
         })
         .unwrap_or_else(|| format!("FUN_{va:016x}"));
-    let hints = structure_hints_from(prog);
-    let mut emit_hints = EmitHints::from_program(prog);
-    // R6: if this function's name looks like Class::Method, enable `this`.
-    if let Some((cls, _)) = name.split_once("::") {
-        emit_hints = emit_hints.with_method_this(cls);
-    } else if emit_hints
-        .vtable_classes
-        .values()
-        .any(|c| name.contains(c.as_str()))
+    // R6: if this function's name looks like Class::Method or a known class method, enable `this`.
+    let matched_class: Option<String> = if let Some((cls, _)) = name.split_once("::") {
+        Some(cls.to_string())
+    } else if !base_emit_hints.vtable_classes.is_empty()
+        && !name.starts_with("FUN_")
+        && !name.starts_with("entry_")
+        && !name.starts_with("sub_")
     {
-        if let Some(cls) = emit_hints
+        base_emit_hints
             .vtable_classes
             .values()
             .find(|c| name.contains(c.as_str()))
             .cloned()
-        {
-            emit_hints = emit_hints.with_method_this(cls);
-        }
+    } else {
+        None
+    };
+    if let Some(cls) = matched_class {
+        let emit_hints = base_emit_hints.clone().with_method_this(cls);
+        Ok(decompile_instructions_stage1_full(
+            name,
+            va,
+            &insns,
+            conv,
+            hints,
+            &emit_hints,
+        ))
+    } else {
+        Ok(decompile_instructions_stage1_full(
+            name,
+            va,
+            &insns,
+            conv,
+            hints,
+            base_emit_hints,
+        ))
     }
-    Ok(decompile_instructions_stage1_full(
-        name,
-        va,
-        &insns,
-        conv,
-        &hints,
-        &emit_hints,
-    ))
 }
 
 fn is_uncond_jmp(m: &str) -> bool {
@@ -543,7 +567,7 @@ fn wire_successors(
 fn emit_pseudo_c(name: &str, entry: u64, blocks: &[BasicBlock], edges: &[CfgEdge]) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "// Ghidrust hand-rolled decompile — function {name} at {entry:#x}\n"
+        "// Ghidrust hand-rolled decompile: function {name} at {entry:#x}\n"
     ));
     out.push_str(&format!(
         "// blocks={} edges={} insns={}\n",

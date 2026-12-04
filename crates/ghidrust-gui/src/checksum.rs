@@ -26,7 +26,7 @@ pub enum ChecksumMode {
     Section(String),
 }
 
-/// CRC-32/ISO-HDLC (polynomial `0xEDB88320`) — matches default.
+/// CRC-32/ISO-HDLC (polynomial `0xEDB88320`) - matches default.
 pub fn crc32_ieee(data: &[u8]) -> u32 {
     let mut c: u32 = 0xFFFF_FFFF;
     for &b in data {

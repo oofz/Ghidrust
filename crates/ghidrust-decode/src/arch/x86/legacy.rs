@@ -513,7 +513,7 @@ pub fn decode_one(bytes: &[u8], address: u64) -> Result<Instruction> {
                 format!("{rm}, {}", reg_name(reg, false, false, true)),
             )
         }
-        // TEST r/m, imm (F6 /0, F7 /0) — handled in F6/F7 groups below.
+        // TEST r/m, imm (F6 /0, F7 /0) - handled in F6/F7 groups below.
         // XCHG r/m, r
         0x87 => {
             let modrm = cur.get()?;
@@ -663,7 +663,7 @@ pub fn decode_one(bytes: &[u8], address: u64) -> Result<Instruction> {
             let imm = cur.take_imm(1)? as u8 as i64;
             (mnem.into(), format!("{rm}, {imm:#x}"))
         }
-        // Group 3 F6/F7 — test/not/neg/mul/imul/div/idiv r/m
+        // Group 3 F6/F7 - test/not/neg/mul/imul/div/idiv r/m
         0xF6 | 0xF7 => {
             let modrm = cur.get()?;
             let reg_field = (modrm >> 3) & 7;
@@ -711,7 +711,7 @@ pub fn decode_one(bytes: &[u8], address: u64) -> Result<Instruction> {
                 ("cwde".into(), String::new())
             }
         }
-        // PUSHF / POPF (rex.w doesn't matter — these push RFLAGS)
+        // PUSHF / POPF (rex.w doesn't matter - these push RFLAGS)
         0x9C => ("pushfq".into(), String::new()),
         0x9D => ("popfq".into(), String::new()),
         // HLT
@@ -770,7 +770,7 @@ pub fn decode_one(bytes: &[u8], address: u64) -> Result<Instruction> {
         }
         // LEAVE
         0xC9 => ("leave".into(), String::new()),
-        // Group1 Eb,Ib — ADD/OR/…/CMP r/m8, imm8 (80 /x); 82 is an alias
+        // Group1 Eb,Ib - ADD/OR/…/CMP r/m8, imm8 (80 /x); 82 is an alias
         0x80 | 0x82 => {
             let modrm = cur.get()?;
             let reg_field = (modrm >> 3) & 7;
@@ -1013,7 +1013,7 @@ pub fn decode_one(bytes: &[u8], address: u64) -> Result<Instruction> {
                 }
                 // UD2
                 0x0B => ("ud2".into(), String::new()),
-                // ENDBR64 / ENDBR32 (F3 0F 1E FA / FB) — with F3 already consumed as `rep`.
+                // ENDBR64 / ENDBR32 (F3 0F 1E FA / FB) - with F3 already consumed as `rep`.
                 0x1E if pfx.rep => {
                     let modrm = cur.get()?;
                     let m = match modrm {

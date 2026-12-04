@@ -39,7 +39,7 @@ pub fn decode_opts_schema_properties() -> Value {
                 ]
             }
         },
-        "linear": { "type": "boolean", "description": "Unbounded linear walk — use first when function bounds are unknown/suspect" },
+        "linear": { "type": "boolean", "description": "Unbounded linear walk - use first when function bounds are unknown/suspect" },
         "flow": { "type": "boolean", "description": "Control-flow walk within function bounds (trusted ends)" },
         "addr": { "type": "string" },
         "count": { "type": "integer" },

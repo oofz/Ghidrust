@@ -1,4 +1,4 @@
-//! Optional inline block policy (Wave 6 stretch) — off by default.
+//! Optional inline block policy (Wave 6 stretch) - off by default.
 
 /// Inline packet block is refused unless explicitly enabled.
 pub fn inline_block_allowed() -> bool {

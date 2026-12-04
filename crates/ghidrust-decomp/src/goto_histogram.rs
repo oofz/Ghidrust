@@ -1,4 +1,4 @@
-//! R3 — `goto_rate` histogram over a set of Stage-1 structure reports.
+//! R3 - `goto_rate` histogram over a set of Stage-1 structure reports.
 //!
 //! Used to publish distribution stats beyond the lab diamond fixture.
 

@@ -8,10 +8,10 @@
 //!
 //! Register values are session-only until
 //! the register lattice lands in the backend. Editing / clearing
-//! values here mutates the state passed in — the GUI decides how to
+//! values here mutates the state passed in - the GUI decides how to
 //! persist / drop on program change.
 //!
-//! Extracted per internal modularization notes — new UI panes land here
+//! Extracted per internal modularization notes - new UI panes land here
 //! instead of piling into `main.rs`.
 
 use crate::layout_tokens::FieldWidth;
@@ -535,7 +535,7 @@ pub fn group_by_kind() -> BTreeMap<RegisterKind, Vec<&'static RegisterNode>> {
 
 /// Render the Register Manager pane.
 ///
-/// `live_regs` — optional refresh from the Debugger host
+/// `live_regs` - optional refresh from the Debugger host
 /// (`process_thread_context_get` when attached in debug mode).
 pub fn render(
     state: &mut RegisterManagerState,
@@ -596,7 +596,7 @@ pub fn render(
     } else {
         ui.small(
             egui::RichText::new(
-                "No live debugger registers — attach in debug mode to sync via process_thread_context_get.",
+                "No live debugger registers - attach in debug mode to sync via process_thread_context_get.",
             )
             .color(muted)
             .italics(),

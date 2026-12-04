@@ -1,6 +1,6 @@
 //! Fibonacci layout helpers over [`ThemeDensity`].
 //!
-//! Call sites pick a [`WinTier`], [`FieldWidth`], or scroll/space token — never raw chrome literals.
+//! Call sites pick a [`WinTier`], [`FieldWidth`], or scroll/space token - never raw chrome literals.
 
 use eframe::egui::{self, Frame, Margin, Ui, Vec2};
 use ghidrust_core::ThemeDensity;
@@ -33,7 +33,7 @@ impl WinTier {
         Vec2::new(wh[0], wh[1])
     }
 
-    /// Minimum size — one Fib window step down from the default tier.
+    /// Minimum size - one Fib window step down from the default tier.
     pub fn min_size(self, d: &ThemeDensity) -> Vec2 {
         match self {
             WinTier::Xs => Vec2::new(d.scroll_sm, d.panel_symbol_min),
@@ -57,17 +57,17 @@ impl WinTier {
 /// TextEdit / table column width tier (Fibonacci).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldWidth {
-    /// 55 — tiny status / port columns.
+    /// 55 - tiny status / port columns.
     Micro,
-    /// 89 — short codes / small numeric.
+    /// 89 - short codes / small numeric.
     Narrow,
-    /// 144 — addresses / medium labels.
+    /// 144 - addresses / medium labels.
     Compact,
-    /// 233 — paths / names.
+    /// 233 - paths / names.
     Std,
-    /// 377 — long paths / filters.
+    /// 377 - long paths / filters.
     Wide,
-    /// 610 — very wide editors.
+    /// 610 - very wide editors.
     XWide,
 }
 
@@ -240,7 +240,7 @@ mod tests {
                 let after = &line[idx + needle.len()..];
                 let after = after.trim_start();
                 if after.starts_with(|c: char| c.is_ascii_digit()) {
-                    // Allow FibScale / density references — those don't start with a digit.
+                    // Allow FibScale / density references - those don't start with a digit.
                     return Some(reason);
                 }
             }

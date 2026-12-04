@@ -1,4 +1,4 @@
-//! Background Network (Ghidnet) jobs — AnalysisJob-style mpsc worker.
+//! Background Network (Ghidnet) jobs - AnalysisJob-style mpsc worker.
 //!
 //! Heavy Dig / Detect / Pivots / Connections work runs off the egui thread.
 //! UI polls via [`crate::network::NetworkState::poll_network_job`].

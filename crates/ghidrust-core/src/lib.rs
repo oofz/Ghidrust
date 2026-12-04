@@ -1,4 +1,4 @@
-//! Ghidrust analysis core — program model, PE/ELF, x86-64, RTTI, analyzer registry.
+//! Ghidrust analysis core - program model, PE/ELF, x86-64, RTTI, analyzer registry.
 
 pub mod analyzers;
 pub mod artifacts;
@@ -123,8 +123,8 @@ pub use project::{
 pub use resolve::{resolve_function, resolve_result_json, ResolveResult, ResolveStatus};
 pub use rtti::{recover_rtti, RttiClass, RttiReport};
 pub use rtti_catalog::{
-    clear_rtti_cache, enrich_class, rtti_catalog, rtti_query, RttiCatalogEntry, RttiMatchMode,
-    RttiQueryResult,
+    clear_rtti_cache, enrich_class, rtti_catalog, rtti_catalog_cached, rtti_query,
+    RttiCatalogEntry, RttiMatchMode, RttiQueryResult,
 };
 pub use section_notes::{section_notes_for, SectionNote};
 pub use theme::{

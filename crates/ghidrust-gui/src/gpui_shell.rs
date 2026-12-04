@@ -191,6 +191,9 @@ struct Shell {
     debug_job: Option<crate::gpui_jobs::DebugJobHandle>,
     gpu_backend: Option<ghidrust_decomp::GpuBackendInfo>,
     gpu_batch_report: Option<ghidrust_decomp::GpuDecompileBatchReport>,
+    gpu_analyze_first: bool,
+    gpu_scope_all: bool,
+    gpu_batch_cap: Option<usize>,
     analysis_done_banner: Option<String>,
     gear_open: bool,
     decrypt: DecryptPaneState,
@@ -357,6 +360,9 @@ impl Shell {
             debug_job: None,
             gpu_backend: None,
             gpu_batch_report: None,
+            gpu_analyze_first: true,
+            gpu_scope_all: true,
+            gpu_batch_cap: None,
             analysis_done_banner: None,
             gear_open: false,
             decrypt: DecryptPaneState::default(),
@@ -868,6 +874,9 @@ impl Shell {
                 .unwrap_or(false),
             gpu_batch_report: self.gpu_batch_report.take(),
             gpu_export_path: None,
+            gpu_analyze_first: self.gpu_analyze_first,
+            gpu_scope_all: self.gpu_scope_all,
+            gpu_batch_cap: self.gpu_batch_cap,
             pending_jobs: Vec::new(),
         }
     }
@@ -937,6 +946,9 @@ impl Shell {
             self.gpu_backend = st.gpu_backend;
         }
         self.gpu_batch_report = st.gpu_batch_report;
+        self.gpu_analyze_first = st.gpu_analyze_first;
+        self.gpu_scope_all = st.gpu_scope_all;
+        self.gpu_batch_cap = st.gpu_batch_cap;
         if !st.left_tab.is_empty() {
             self.left_tab = st.left_tab;
         }
@@ -1232,7 +1244,7 @@ impl Shell {
         gpu_batch_after: bool,
     ) {
         if self.analysis_job.is_some() {
-            self.note("Analysis already running — click Cancel to stop");
+            self.note("Analysis already running - click Cancel to stop");
             return;
         }
         let Some(prog) = self.program.as_ref().map(Arc::clone) else {
@@ -1416,7 +1428,7 @@ impl Shell {
                                 format!("Imported & loaded {name} with saved analysis")
                             } else {
                                 format!(
-                                    "Imported & loaded {name} — click Choose Analyzers or Quick Auto Analyze"
+                                    "Imported & loaded {name} - click Choose Analyzers or Quick Auto Analyze"
                                 )
                             }
                         } else if !source_label.is_empty() {
@@ -1428,16 +1440,16 @@ impl Shell {
                         } else if post_action == crate::gpui_jobs::PostLoadAction::OpenAnalyzeDialog
                         {
                             format!(
-                                "Loaded {name} — configure analyzers & GPU options, then click Run Analysis"
+                                "Loaded {name} - configure analyzers & GPU options, then click Run Analysis"
                             )
                         } else if post_action == crate::gpui_jobs::PostLoadAction::GpuBatchDecompile
                         {
-                            format!("Loaded {name} — starting GPU Batch Decompile…")
+                            format!("Loaded {name} - starting GPU Batch Decompile…")
                         } else if has_saved_analysis {
                             format!("Loaded {name} with saved analysis")
                         } else {
                             format!(
-                                "Loaded {name} — not analyzed yet (click Choose Analyzers or Quick Auto Analyze)"
+                                "Loaded {name} - not analyzed yet (click Choose Analyzers or Quick Auto Analyze)"
                             )
                         };
                         self.note(status);
@@ -1520,7 +1532,7 @@ impl Shell {
                             let label = job.snapshot.file_label.clone();
                             let step = index + 1;
                             self.status = format!(
-                                "Analyzing {label} — {step}/{total} · {analyzer_name}"
+                                "Analyzing {label} - {step}/{total} · {analyzer_name}"
                             );
                         }
                     }
@@ -1548,7 +1560,7 @@ impl Shell {
                             job.snapshot.rtti_found = rtti_found;
                             job.snapshot.worker_thread = Some(worker_thread);
                             log_line = Some(format!(
-                                "[{}/{}] {} — {}",
+                                "[{}/{}] {} - {}",
                                 index + 1,
                                 job.snapshot.total_stages,
                                 analyzer_name,
@@ -1632,6 +1644,7 @@ impl Shell {
                         self.left_tab = tab;
                     }
                     self.decompiled_cache.clear();
+                    self.gpu_batch_report = None;
                     if let Some(rec) = decomp_record {
                         self.decomp = Some(rec.pseudo_c.clone());
                         self.decompiled_cache.insert(rec.entry_va, rec.clone());
@@ -1645,7 +1658,7 @@ impl Shell {
                     self.apply_pane_cache_bundle(pane_cache);
                     let secs = elapsed_ms as f32 / 1000.0;
                     let banner = format!(
-                        "Analyzed {label} ({outputs_count} analyzer(s) in {secs:.1}s) — {counts}{}{}",
+                        "Analyzed {label} ({outputs_count} analyzer(s) in {secs:.1}s): {counts}{}{}",
                         if use_gpu { " · GPU experimental" } else { "" },
                         if saved_to_project { " · Saved" } else { "" }
                     );
@@ -1656,7 +1669,7 @@ impl Shell {
                     }
                     if gpu_batch_after {
                         self.dialog = Some(Dialog::Gpu);
-                        self.start_gpu_batch_job(256, None);
+                        self.start_gpu_batch_job(256, self.gpu_batch_cap);
                     }
                 }
                 crate::gpui_jobs::AnalysisMsg::Cancelled {
@@ -1680,6 +1693,7 @@ impl Shell {
                     if let Some(partial) = partial_program {
                         self.program_gen = self.program_gen.wrapping_add(1);
                         self.program = Some(partial);
+                        self.gpu_batch_report = None;
                         if let Some(cache) = reverse_cache {
                             self.apply_reverse_cache_bundle(cache);
                         } else {
@@ -1799,7 +1813,7 @@ impl Shell {
 
     fn start_gpu_batch_job(&mut self, max_bytes: usize, max_functions: Option<usize>) {
         if self.gpu_batch_job.is_some() {
-            self.note("GPU batch decompile already running — click Cancel to stop");
+            self.note("GPU batch decompile already running - click Cancel to stop");
             return;
         }
         let Some(prog) = self.program.as_ref().map(Arc::clone) else {
@@ -1889,7 +1903,7 @@ impl Shell {
                         summary: if report.hardware_gpu {
                             format!("Detected device: {} ({})", report.adapter, report.api)
                         } else {
-                            "CPU fallback — no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU".into()
+                            "CPU fallback: no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU".into()
                         },
                         fallback_reason: report.fallback_reason.clone(),
                     };
@@ -1905,17 +1919,20 @@ impl Shell {
                     }
                     let done = report.functions_decompiled;
                     let total = report.total_functions;
-                    let ms = report.elapsed_ms;
-                    let fps = report.functions_per_sec;
+                    let timing = crate::gpui_click::format_gpu_timing(
+                        done,
+                        report.elapsed_ms,
+                        report.functions_per_sec,
+                    );
                     let cancelled = report.cancelled;
                     self.gpu_batch_report = Some(report);
                     if cancelled {
                         self.note(format!(
-                            "GPU Batch cancelled after {done}/{total} function(s) ({ms:.1} ms)"
+                            "GPU Batch cancelled after {done}/{total} function(s) ({timing})"
                         ));
                     } else {
                         self.note(format!(
-                            "GPU Batch complete: {done}/{total} function(s) in {ms:.1} ms ({fps:.1} fn/s)"
+                            "GPU Batch complete: {done}/{total} function(s) in {timing}"
                         ));
                     }
                 }
@@ -3100,7 +3117,7 @@ impl Shell {
         if filtered.is_empty() {
             rows.push(support(
                 if total_n == 0 {
-                    "No connections loaded — click Refresh to query host sockets."
+                    "No connections loaded - click Refresh to query host sockets."
                 } else {
                     "No connections match the current filter."
                 },
@@ -3948,8 +3965,8 @@ impl Shell {
         rows.push(text_line(
             format!(
                 "Target: {path}  ·  Host: {}  ·  PID: {}",
-                if self.network.dig_host.is_empty() { "—" } else { &self.network.dig_host },
-                if self.network.dig_pid.is_empty() { "—" } else { &self.network.dig_pid },
+                if self.network.dig_host.is_empty() { "-" } else { &self.network.dig_host },
+                if self.network.dig_pid.is_empty() { "-" } else { &self.network.dig_pid },
             ),
             ink,
         ));
@@ -4541,9 +4558,14 @@ impl Shell {
     fn dialog_view(&mut self, dialog: Dialog, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
         let mut pinned = Vec::new();
         let mut rows = Vec::new();
+        let dismiss_label = match dialog {
+            Dialog::Gpu | Dialog::Processor | Dialog::Decode => "Close",
+            Dialog::Analyze if self.analysis_job.is_some() => "Close",
+            _ => "Cancel",
+        };
         let mut actions = vec![text_action(
             "dlg-close",
-            "Cancel",
+            dismiss_label,
             ink,
             false,
             cx.listener(|this, _: &MouseUpEvent, _, cx| {
@@ -4647,15 +4669,21 @@ impl Shell {
                     })
                     .unwrap_or_default();
 
-                pinned.push(support(
-                    match &active_name {
-                        Some(name) => format!(
-                            "Target: {name} · Default analyzers start selected. Analysis does not start until you click Run Analysis."
-                        ),
-                        None => "Default analyzers start selected. Select a binary below, then click Run Analysis.".into(),
-                    },
-                    ink,
-                ));
+                pinned.push(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(2.))
+                        .text_size(px(DESKTOP_BODY))
+                        .text_color(rgb(ink.variant))
+                        .child(match &active_name {
+                            Some(name) => format!(
+                                "Target: {name} · Default analyzers start selected. Analysis does not start until you click Run Analysis."
+                            ),
+                            None => "Default analyzers start selected. Select a binary below, then click Run Analysis.".into(),
+                        })
+                        .into_any_element(),
+                );
 
                 if let Some((load_label, load_secs)) = loading_info {
                     pinned.push(
@@ -4666,6 +4694,7 @@ impl Shell {
                             .justify_between()
                             .gap(px(8.))
                             .w_full()
+                            .min_w_0()
                             .p(px(10.))
                             .rounded(px(DESKTOP_RADIUS))
                             .bg(rgb(ink.selected))
@@ -4673,11 +4702,13 @@ impl Shell {
                             .border_color(rgb(ink.primary))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_size(px(DESKTOP_LABEL))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(ink.on_selected))
                                     .child(format!(
-                                        "Loading {load_label}… ({load_secs:.1}s) — this dialog stays open when ready."
+                                        "Loading {load_label}… ({load_secs:.1}s). This dialog stays open when ready."
                                     )),
                             )
                             .child(frame::compact_action(
@@ -4723,6 +4754,7 @@ impl Shell {
                                 .flex_col()
                                 .gap(px(6.))
                                 .w_full()
+                                .min_w_0()
                                 .p(px(10.))
                                 .rounded(px(DESKTOP_RADIUS))
                                 .bg(rgb(ink.low))
@@ -4730,6 +4762,8 @@ impl Shell {
                                 .border_color(rgb(ink.warn))
                                 .child(
                                     div()
+                                        .w_full()
+                                        .min_w_0()
                                         .text_size(px(DESKTOP_LABEL))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(ink.on_surface))
@@ -4739,6 +4773,8 @@ impl Shell {
                                     div()
                                         .flex()
                                         .flex_wrap()
+                                        .w_full()
+                                        .min_w_0()
                                         .items_center()
                                         .gap(px(6.))
                                         .children(file_pills),
@@ -4754,6 +4790,7 @@ impl Shell {
                                 .justify_between()
                                 .gap(px(8.))
                                 .w_full()
+                                .min_w_0()
                                 .p(px(10.))
                                 .rounded(px(DESKTOP_RADIUS))
                                 .bg(rgb(ink.warn_bg))
@@ -4761,9 +4798,11 @@ impl Shell {
                                 .border_color(rgb(ink.warn))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_size(px(DESKTOP_LABEL))
                                         .text_color(rgb(ink.on_surface))
-                                        .child("No binary open yet — open a binary to run analysis."),
+                                        .child("No binary open yet: open a binary to run analysis."),
                                 )
                                 .child(frame::filled_compact(
                                     "analyze-open-binary",
@@ -4796,6 +4835,7 @@ impl Shell {
                         .flex_col()
                         .gap(px(6.))
                         .w_full()
+                        .min_w_0()
                         .p(px(10.))
                         .rounded(px(DESKTOP_RADIUS))
                         .bg(rgb(ink.low))
@@ -4807,8 +4847,12 @@ impl Shell {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.))
+                                .w_full()
+                                .min_w_0()
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_size(px(DESKTOP_LABEL))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(ink.on_surface))
@@ -4927,12 +4971,12 @@ impl Shell {
                     format!(
                         "Args: {}  ·  CWD: {}",
                         if self.debugger.launch_args.is_empty() {
-                            "—"
+                            "-"
                         } else {
                             &self.debugger.launch_args
                         },
                         if self.debugger.launch_cwd.is_empty() {
-                            "—"
+                            "-"
                         } else {
                             &self.debugger.launch_cwd
                         }
@@ -5732,7 +5776,9 @@ fn dialog_card(
         .flex()
         .flex_col()
         .w(px(card_w))
-        .max_h(px(640.))
+        .max_w_full()
+        .max_h(px(700.))
+        .overflow_hidden()
         .p(px(24.))
         .gap(px(DESKTOP_INSET))
         .rounded(px(DESKTOP_DIALOG_RADIUS))
@@ -5742,6 +5788,8 @@ fn dialog_card(
         .child(
             div()
                 .flex_none()
+                .w_full()
+                .min_w_0()
                 .text_size(px(DESKTOP_TITLE))
                 .text_color(rgb(ink.on_surface))
                 .child(title.to_string()),
@@ -5753,6 +5801,8 @@ fn dialog_card(
                 .flex()
                 .flex_col()
                 .flex_none()
+                .w_full()
+                .min_w_0()
                 .gap(px(DESKTOP_SPACE))
                 .children(pinned),
         );
@@ -5764,6 +5814,8 @@ fn dialog_card(
                 .flex()
                 .flex_col()
                 .flex_1()
+                .w_full()
+                .min_w_0()
                 .min_h(px(0.))
                 .overflow_y_scroll()
                 .gap(px(DESKTOP_SPACE))
@@ -5774,6 +5826,9 @@ fn dialog_card(
         div()
             .flex()
             .flex_none()
+            .flex_wrap()
+            .w_full()
+            .min_w_0()
             .justify_end()
             .gap(px(DESKTOP_SPACE))
             .children(actions),
@@ -6156,6 +6211,13 @@ mod tests {
             "analysis.dlg.gpu",
             "analysis.dlg.gpu_batch_after",
             "analysis.dlg.load_file",
+            "gpu.dlg.analyze_first",
+            "gpu.dlg.scope.all",
+            "gpu.dlg.scope.current",
+            "gpu.dlg.cap.all",
+            "gpu.dlg.cap.100",
+            "gpu.dlg.cap.500",
+            "gpu.dlg.run",
             "reverse.tab.functions",
             "reverse.tab.strings",
             "reverse.tab.imports",
@@ -6217,6 +6279,37 @@ mod tests {
         assert_eq!(
             super::pty_bytes(&ks("v", None, gpui::Modifiers::alt())),
             Some(b"\x1bv".to_vec())
+        );
+    }
+
+    #[test]
+    fn no_em_dashes_in_crates_rust_sources() {
+        let crates_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        fn visit(dir: &std::path::Path, offenders: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    visit(&path, offenders);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    if let Ok(content) = std::fs::read_to_string(&path) {
+                        for (idx, line) in content.lines().enumerate() {
+                            if line.contains('\u{2014}') {
+                                offenders.push(format!("{}:{}", path.display(), idx + 1));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut offenders = Vec::new();
+        visit(&crates_root, &mut offenders);
+        assert!(
+            offenders.is_empty(),
+            "Found em dash (U+2014) in crates/**/*.rs: {:?}",
+            offenders
         );
     }
 }

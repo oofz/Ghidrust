@@ -1,4 +1,4 @@
-//! **Decompile bench harness** — per-function wall-clock breakdown across the
+//! **Decompile bench harness** - per-function wall-clock breakdown across the
 //! Stage-0 and Stage-0.5 emit paths.
 //!
 //! The bench is the scaffolding for the roadmap's *"beat wall-clock"*
@@ -173,7 +173,7 @@ pub fn bench_program(prog: &Program, max_functions: usize, max_insns_per_fn: usi
     finalize(prog.name.clone(), per_function)
 }
 
-/// Parallel version of [`bench_program_stage1`] — decompiles each entry
+/// Parallel version of [`bench_program_stage1`] - decompiles each entry
 /// in a rayon thread pool. Wall-clock rows are per-entry (`stage1_us`)
 /// and remain single-threaded times so ratios stay comparable to the
 /// serial variant; the total wall-clock speed-up shows up in the
@@ -230,7 +230,7 @@ pub fn bench_program_stage1_parallel(
     finalize(prog.name.clone(), per_function)
 }
 
-/// **Stage-1 bench** — pick the shared entry set (or fall back to
+/// **Stage-1 bench** - pick the shared entry set (or fall back to
 /// `prog.analysis.functions`) and time Stage-0, Stage-0.5, and Stage-1 on
 /// each. Captured Stage-1 text is stored so head-to-head oracles can run
 /// token-similarity metrics against output without recomputing.
@@ -418,7 +418,7 @@ mod tests {
         let serial = bench_program_stage1(&prog, Some(&[entry]), 4, 32, CallConv::Windows);
         let par = bench_program_stage1_parallel(&prog, Some(&[entry]), 4, 32, CallConv::Windows);
         assert_eq!(serial.function_count, par.function_count);
-        // Text output must be identical — parallelism only changes
+        // Text output must be identical - parallelism only changes
         // scheduling, not the emit.
         assert_eq!(
             serial.per_function[0].stage1_text, par.per_function[0].stage1_text,

@@ -1,11 +1,11 @@
 //! Program cross-references.
 //!
 //! Sources:
-//! 1. `Program::analysis.references` — analyzer-deposited refs
-//! 2. `Program::analysis.address_tables` — pointer tables
-//! 3. Non-exec data — aligned LE `u64` slots equal to the target (`kind: "ptr"`)
-//! 4. Decoded instructions — absolute operand hex + RIP-relative targets
-//! 5. Import / IAT slots — `call/jmp [rip+disp]` landing on IAT VAs
+//! 1. `Program::analysis.references` - analyzer-deposited refs
+//! 2. `Program::analysis.address_tables` - pointer tables
+//! 3. Non-exec data - aligned LE `u64` slots equal to the target (`kind: "ptr"`)
+//! 4. Decoded instructions - absolute operand hex + RIP-relative targets
+//! 5. Import / IAT slots - `call/jmp [rip+disp]` landing on IAT VAs
 
 use crate::disasm::{decode_one, disassemble_range, disassemble_range_ex, DisasmMode};
 use crate::program::{ImportEntry, Program};
@@ -21,7 +21,7 @@ pub struct XRef {
     /// kind (`call`, `jmp`, `cond_jmp`, `data`, `ptr`, `ptr_table`,
     /// `resource`, `xref`, `iat`).
     pub kind: &'static str,
-    /// "From Preview" — mnemonic/operand text where computable.
+    /// "From Preview" - mnemonic/operand text where computable.
     pub preview: String,
     /// String encoding when this xref targets a string (`ascii`, `utf16le`); omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,4 +1,4 @@
-//! Agent friction closure — CLI helpers for artifacts, inventory, tree, process, identity.
+//! Agent friction closure - CLI helpers for artifacts, inventory, tree, process, identity.
 
 use ghidrust_core::{
     artifact_get, artifact_query, envelope_or_spill, inventory_pe_dir, list_artifacts, list_tree,

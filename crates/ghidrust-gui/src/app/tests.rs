@@ -579,7 +579,7 @@ fn decompiler_tokens_are_populated_and_cross_highlight() {
     );
     // Default GUI stage is Stage-1; the emitter drops
     // `block_N:` labels in favour of structured regions. Assert only
-    // that we see at least one keyword token — the shape common to
+    // that we see at least one keyword token - the shape common to
     // every stage.
     let all_tokens: Vec<&TokenKind> = app
         .decomp_lines
@@ -816,7 +816,7 @@ fn scalar_and_address_hints_extract_first_literal() {
     assert!(first_scalar_hint("rax, rbx").is_none());
 }
 
-// ─── polish — DTM editing / chooser / persistence ────
+// ─── polish - DTM editing / chooser / persistence ────
 
 #[test]
 fn rename_and_delete_user_type_rewrites_applied_types() {
@@ -920,7 +920,7 @@ fn program_edits_persist_across_project_save_and_load() {
     let mut proj = Project::create(&dir, "GuiEditRt").expect("proj");
     let f = proj.import_file(fixture_path("tiny_x64.pe")).unwrap();
 
-    // Session A — apply user edits then save.
+    // Session A - apply user edits then save.
     let mut app = GhidrustApp::headless();
     app.project = Some(proj);
     app.active_file_id = Some(f.id.clone());
@@ -935,7 +935,7 @@ fn program_edits_persist_across_project_save_and_load() {
     app.apply_type_at(va, "Widget").expect("apply");
     app.save_results().expect("save");
 
-    // Session B — fresh app, same project, same file.
+    // Session B - fresh app, same project, same file.
     let proj2 = Project::open(&dir).expect("reopen");
     let mut app2 = GhidrustApp::headless();
     app2.project = Some(proj2);
@@ -1194,7 +1194,7 @@ fn bytes_pane_state_defaults_and_follow_cursor() {
     assert_eq!(app.bytes_pane_bpr, 16);
     assert!(app.bytes_pane_va.is_none());
     app.load_binary(&fixture_path("tiny_x64.pe")).expect("load");
-    // Programmatic follow — reflects listing_focus.
+    // Programmatic follow - reflects listing_focus.
     app.listing_focus_va = app.program.as_ref().and_then(|p| p.entry);
     app.bytes_pane_va = app.listing_focus_va;
     assert!(app.bytes_pane_va.is_some());

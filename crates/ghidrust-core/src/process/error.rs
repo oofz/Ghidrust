@@ -1,4 +1,4 @@
-//! Structured live-process errors — never silent empty failures.
+//! Structured live-process errors - never silent empty failures.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

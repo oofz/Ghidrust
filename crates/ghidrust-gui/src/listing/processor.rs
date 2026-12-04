@@ -5,7 +5,7 @@ use ghidrust_core::{
     arch_mode_for_program, default_arch_mode, Arch, Engine, Mode, Program, SupportQuery,
 };
 
-/// Common mode presets per architecture (not exhaustive — raw bits also editable).
+/// Common mode presets per architecture (not exhaustive - raw bits also editable).
 pub fn mode_presets(arch: Arch) -> &'static [(&'static str, Mode)] {
     match arch {
         Arch::X86 => &[

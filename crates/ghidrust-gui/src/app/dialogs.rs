@@ -1,4 +1,4 @@
-//! Shell dialogs — configure/layouts/goto/search/analysis/GPU.
+//! Shell dialogs - configure/layouts/goto/search/analysis/GPU.
 //!
 //! Extracted per demonolith Wave 7. Nested under `app` for private field access.
 //! Window frames use egui visuals compiled by `apply_spec` (fill, stroke, popup shadow).
@@ -753,7 +753,7 @@ impl GhidrustApp {
                             "Entry: {}",
                             info.entry
                                 .map(|e| format!("{e:#x}"))
-                                .unwrap_or_else(|| "—".into())
+                                .unwrap_or_else(|| "-".into())
                         ));
                         ui.separator();
                         ui.small(&info.notes);
@@ -887,7 +887,7 @@ impl GhidrustApp {
                                                 .color(primary),
                                         )
                                         .on_hover_text(
-                                            "Master GPU is on — this analyzer will use its GPU \
+                                            "Master GPU is on - this analyzer will use its GPU \
                                          strategy (bulk and/or seed enrich). Falls back to CPU \
  on failure.",
                                         );
@@ -898,7 +898,7 @@ impl GhidrustApp {
                                             .color(muted),
                                     )
                                     .on_hover_text(
- "GPU strategy available — enable the master GPU checkbox \
+ "GPU strategy available - enable the master GPU checkbox \
  to use it. Currently CPU.",
                                     );
                                     } else {
@@ -908,7 +908,7 @@ impl GhidrustApp {
                                             .color(muted),
                                     )
                                     .on_hover_text(
- "No GPU strategy for this analyzer — always runs on CPU.",
+ "No GPU strategy for this analyzer - always runs on CPU.",
                                     );
                                     }
                                 });

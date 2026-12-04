@@ -50,7 +50,7 @@ pub fn ui_apply_type_at_address(
         .show(ctx, |ui| {
             ui.small(
                 egui::RichText::new(
-                    "DTM Apply-at-address — button path (drag-and-drop not required)",
+                    "DTM Apply-at-address - button path (drag-and-drop not required)",
                 )
                 .color(muted)
                 .italics(),

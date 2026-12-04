@@ -1,4 +1,4 @@
-//! Analysis Artifact Protocol — durable full JSON results with RPC envelopes.
+//! Analysis Artifact Protocol - durable full JSON results with RPC envelopes.
 //!
 //! Large MCP/CLI payloads spill to disk; tool responses carry envelopes with
 //! `entry_count`, preview, and `artifact_id` for `artifact_get` / `artifact_query`.

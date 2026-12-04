@@ -52,7 +52,7 @@ pub struct GpuIrSlot {
     pub _pad1: u32,
 }
 
-// opcode ids — shared with WGSL
+// opcode ids (shared with WGSL)
 const OP_NONE: u32 = 0;
 const OP_PUSH: u32 = 1;
 const OP_MOV: u32 = 2;
@@ -328,7 +328,7 @@ fn multipass_build_edges(ir: &[GpuIrSlot], starts: &[usize]) -> Vec<EdgeRec> {
     edges
 }
 
-/// Shared emit (CPU) — must match GPU `emit_text` including jcc goto/fall from edges.
+/// Shared emit (CPU): must match GPU `emit_text` including jcc goto/fall from edges.
 fn multipass_emit_from_ir(name: &str, entry: u64, ir: &[GpuIrSlot]) -> (String, usize, usize) {
     let _ = (name, entry);
     let leaders = multipass_mark_leaders(ir);
@@ -579,7 +579,7 @@ pub fn gpu_decompile_to_file(
     gpu_decompile_code_to_file(&name, entry, &code, dump_path)
 }
 
-/// GPU (or multipass fallback) decompile of an explicit code region — for tests and
+/// GPU (or multipass fallback) decompile of an explicit code region, for tests and
 /// non-PE-backed regions (e.g. synthetic branchy shells).
 pub fn gpu_decompile_code_to_file(
     name: &str,
@@ -990,11 +990,11 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 /// Kind of host←device transfer for residency accounting.
 #[derive(Clone, Copy)]
 enum HostReadKind {
-    /// Mid-pipeline IR/table download — increments counter (forbidden on success path).
+    /// Mid-pipeline IR/table download: increments counter (forbidden on success path).
     /// Reserved for any future/debug mid-stage map; success path never constructs this.
     #[allow(dead_code)]
     MidPipeline,
-    /// Final emit/meta dump only — does not increment mid-pipeline counter.
+    /// Final emit/meta dump only: does not increment mid-pipeline counter.
     FinalDump,
 }
 
@@ -1125,10 +1125,10 @@ impl GpuBackendInfo {
         Self {
             mode: GpuBackendMode::CpuFallback,
             backend: "cpu_multipass_fallback".into(),
-            adapter: "CPU fallback — no hardware GPU adapter detected".into(),
+            adapter: "CPU fallback: no hardware GPU adapter detected".into(),
             api: "CPU".into(),
             hardware_gpu: false,
-            summary: "No hardware GPU detected — will use multi-threaded CPU fallback".into(),
+            summary: "No hardware GPU detected: using multi-threaded CPU fallback".into(),
             fallback_reason: Some(reason),
         }
     }
@@ -1157,6 +1157,27 @@ fn format_wgpu_api(backend: wgpu::Backend) -> &'static str {
 #[cfg(feature = "gpu")]
 static WGPU_INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+static CACHED_GPU_INFO: std::sync::Mutex<Option<GpuBackendInfo>> = std::sync::Mutex::new(None);
+
+/// Return cached GPU backend probe info (probing once per process unless `probe_gpu_backend`
+/// is invoked explicitly to refresh, or `GHIDRUST_GPU_FORCE_CPU` is set).
+pub fn cached_gpu_backend() -> GpuBackendInfo {
+    if std::env::var("GHIDRUST_GPU_FORCE_CPU")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        return GpuBackendInfo::cpu_fallback("forced via GHIDRUST_GPU_FORCE_CPU");
+    }
+    if let Some(info) = CACHED_GPU_INFO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return info;
+    }
+    probe_gpu_backend()
+}
+
 /// Safely probe available hardware GPU adapters without panicking on headless/no-GPU hosts.
 pub fn probe_gpu_backend() -> GpuBackendInfo {
     if std::env::var("GHIDRUST_GPU_FORCE_CPU")
@@ -1166,62 +1187,66 @@ pub fn probe_gpu_backend() -> GpuBackendInfo {
         return GpuBackendInfo::cpu_fallback("forced via GHIDRUST_GPU_FORCE_CPU");
     }
 
-    #[cfg(feature = "gpu")]
-    {
-        let _guard = WGPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let probed = std::panic::catch_unwind(|| {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-            }))
-            .map(|adapter| adapter.get_info())
-        });
-        match probed {
-            Ok(Some(info)) => {
-                let api = format_wgpu_api(info.backend).to_string();
-                match info.device_type {
-                    wgpu::DeviceType::DiscreteGpu
-                    | wgpu::DeviceType::IntegratedGpu
-                    | wgpu::DeviceType::VirtualGpu => {
-                        let adapter = if info.name.trim().is_empty() {
-                            format!("{api} GPU")
-                        } else {
-                            info.name.clone()
-                        };
-                        let summary = format!("Detected device: {adapter} ({api})");
-                        GpuBackendInfo {
-                            mode: GpuBackendMode::GpuHardware,
-                            backend: "gpu_vram_multipass".into(),
-                            adapter,
-                            api,
-                            hardware_gpu: true,
-                            summary,
-                            fallback_reason: None,
+    let info = {
+        #[cfg(feature = "gpu")]
+        {
+            let _guard = WGPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let probed = std::panic::catch_unwind(|| {
+                let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: None,
+                    force_fallback_adapter: false,
+                }))
+                .map(|adapter| adapter.get_info())
+            });
+            match probed {
+                Ok(Some(info)) => {
+                    let api = format_wgpu_api(info.backend).to_string();
+                    match info.device_type {
+                        wgpu::DeviceType::DiscreteGpu
+                        | wgpu::DeviceType::IntegratedGpu
+                        | wgpu::DeviceType::VirtualGpu => {
+                            let adapter = if info.name.trim().is_empty() {
+                                format!("{api} GPU")
+                            } else {
+                                info.name.clone()
+                            };
+                            let summary = format!("Detected device: {adapter} ({api})");
+                            GpuBackendInfo {
+                                mode: GpuBackendMode::GpuHardware,
+                                backend: "gpu_vram_multipass".into(),
+                                adapter,
+                                api,
+                                hardware_gpu: true,
+                                summary,
+                                fallback_reason: None,
+                            }
+                        }
+                        wgpu::DeviceType::Cpu | wgpu::DeviceType::Other => {
+                            let name = if info.name.trim().is_empty() {
+                                "software adapter".to_string()
+                            } else {
+                                info.name
+                            };
+                            GpuBackendInfo::cpu_fallback(format!(
+                                "only software adapter detected ({name}, {api})"
+                            ))
                         }
                     }
-                    wgpu::DeviceType::Cpu | wgpu::DeviceType::Other => {
-                        let name = if info.name.trim().is_empty() {
-                            "software adapter".to_string()
-                        } else {
-                            info.name
-                        };
-                        GpuBackendInfo::cpu_fallback(format!(
-                            "only software adapter detected ({name}, {api})"
-                        ))
-                    }
                 }
+                Ok(None) => GpuBackendInfo::cpu_fallback("no hardware GPU adapter detected"),
+                Err(_) => GpuBackendInfo::cpu_fallback("GPU driver probe unavailable on this host"),
             }
-            Ok(None) => GpuBackendInfo::cpu_fallback("no hardware GPU adapter detected"),
-            Err(_) => GpuBackendInfo::cpu_fallback("GPU driver probe unavailable on this host"),
         }
-    }
 
-    #[cfg(not(feature = "gpu"))]
-    {
-        GpuBackendInfo::cpu_fallback("gpu feature disabled at compile time")
-    }
+        #[cfg(not(feature = "gpu"))]
+        {
+            GpuBackendInfo::cpu_fallback("gpu feature disabled at compile time")
+        }
+    };
+    *CACHED_GPU_INFO.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.clone());
+    info
 }
 
 /// Per-function decompile output returned inside [`GpuDecompileBatchReport`].
@@ -1347,11 +1372,30 @@ pub fn write_gdecomp_report(
     Ok(bytes.len())
 }
 
+/// True if `va` points to mapped executable code (or any mapped byte if the program
+/// has no executable-flagged sections, e.g. raw blobs).
+fn is_executable_target_va(prog: &Program, va: u64) -> bool {
+    let has_exec = prog
+        .blocks
+        .iter()
+        .any(|b| b.executable && !b.bytes.is_empty());
+    if !has_exec {
+        return prog.read_va(va, 1).is_some();
+    }
+    prog.blocks.iter().any(|b| {
+        b.executable
+            && va >= b.va
+            && va < b.va.saturating_add(b.size)
+            && ((va - b.va) as usize) < b.bytes.len()
+    })
+}
+
 /// Discover all target `(entry_va, display_name)` functions for batch GPU decompile.
 ///
-/// Uses analyzed functions first (sorted by VA, preserving user renames); if none
-/// have been discovered yet, falls back to entry point, code symbols, or the first
-/// executable section so batch decompile always produces useful results.
+/// Uses analyzed executable functions first (sorted by VA, preserving user renames);
+/// if none have been discovered yet, falls back to entry point, executable code symbols,
+/// or the first executable section so batch decompile never queues non-code data symbols
+/// and queued counts always match actual batch execution.
 pub fn discover_gpu_batch_targets(
     prog: &Program,
     max_functions: Option<usize>,
@@ -1362,7 +1406,7 @@ pub fn discover_gpu_batch_targets(
     let mut funcs = prog.analysis.functions.clone();
     funcs.sort_by_key(|f| f.entry);
     for f in funcs {
-        if prog.read_va(f.entry, 1).is_some() && seen.insert(f.entry) {
+        if is_executable_target_va(prog, f.entry) && seen.insert(f.entry) {
             let name = prog
                 .display_function_name_at(f.entry)
                 .unwrap_or_else(|| f.name.clone());
@@ -1372,7 +1416,7 @@ pub fn discover_gpu_batch_targets(
 
     if targets.is_empty() {
         if let Some(entry) = prog.entry {
-            if prog.read_va(entry, 1).is_some() && seen.insert(entry) {
+            if is_executable_target_va(prog, entry) && seen.insert(entry) {
                 let name = prog
                     .display_name_at(entry)
                     .map(str::to_string)
@@ -1381,7 +1425,7 @@ pub fn discover_gpu_batch_targets(
             }
         }
         for sym in &prog.analysis.symbols {
-            if prog.read_va(sym.va, 1).is_some() && seen.insert(sym.va) {
+            if is_executable_target_va(prog, sym.va) && seen.insert(sym.va) {
                 targets.push((sym.va, sym.name.clone()));
             }
         }
@@ -1421,11 +1465,21 @@ struct KernelPassStats {
 struct GpuComputeSession {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    bgl: wgpu::BindGroupLayout,
     pipe_decode: wgpu::ComputePipeline,
     pipe_leaders: wgpu::ComputePipeline,
     pipe_blocks: wgpu::ComputePipeline,
     pipe_emit: wgpu::ComputePipeline,
+    buf_code: wgpu::Buffer,
+    buf_ir: wgpu::Buffer,
+    buf_leaders: wgpu::Buffer,
+    buf_blocks: wgpu::Buffer,
+    buf_edges: wgpu::Buffer,
+    buf_meta: wgpu::Buffer,
+    buf_emit: wgpu::Buffer,
+    buf_params: wgpu::Buffer,
+    read_meta: wgpu::Buffer,
+    read_emit: wgpu::Buffer,
+    bg: wgpu::BindGroup,
 }
 
 #[cfg(feature = "gpu")]
@@ -1495,6 +1549,118 @@ impl GpuComputeSession {
                     cache: None,
                 })
             };
+
+            // Allocate reusable VRAM + readback buffers once per session so batch runs
+            // avoid per-function buffer allocations and redundant CPU-GPU stalls.
+            let buf_code = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("code"),
+                size: MAX_CODE as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let buf_ir = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ir"),
+                size: (MAX_IR * std::mem::size_of::<GpuIrSlot>()) as u64,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let buf_leaders = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("leaders"),
+                size: (MAX_IR * 4) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let buf_blocks = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("blocks"),
+                size: (MAX_BLOCKS * 8 * 4) as u64,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let buf_edges = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("edges"),
+                size: (MAX_EDGES * 4 * 4) as u64,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let buf_meta = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("meta"),
+                size: (8 * 4) as u64,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let buf_emit = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("emit"),
+                size: MAX_EMIT as u64,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let buf_params = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("params"),
+                size: (8 * 4) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let read_meta = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("read_meta"),
+                size: (8 * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let read_emit = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("read_emit"),
+                size: MAX_EMIT as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buf_code.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: buf_ir.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: buf_leaders.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: buf_blocks.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: buf_edges.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: buf_meta.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: buf_emit.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: buf_params.as_entire_binding(),
+                    },
+                ],
+            });
+
             Ok(Self {
                 pipe_decode: mk_pipe("decode_walk"),
                 pipe_leaders: mk_pipe("mark_leaders"),
@@ -1502,21 +1668,30 @@ impl GpuComputeSession {
                 pipe_emit: mk_pipe("emit_text"),
                 device,
                 queue,
-                bgl,
+                buf_code,
+                buf_ir,
+                buf_leaders,
+                buf_blocks,
+                buf_edges,
+                buf_meta,
+                buf_emit,
+                buf_params,
+                read_meta,
+                read_emit,
+                bg,
             })
         });
         match init {
             Ok(res) => res,
-            Err(_) => Err("GPU compute initialization panicked — falling back to CPU".into()),
+            Err(_) => Err("GPU compute initialization panicked; falling back to CPU".into()),
         }
     }
 
     fn run_code(&self, entry: u64, code: &[u8]) -> Result<KernelPassStats, String> {
-        use wgpu::util::DeviceExt;
-
         reset_residency_counter();
-        let mut code_buf = vec![0u8; MAX_CODE];
         let ncode = code.len().min(MAX_CODE);
+        let padded_len = ((ncode + 3) & !3).max(4);
+        let mut code_buf = vec![0u8; padded_len];
         code_buf[..ncode].copy_from_slice(&code[..ncode]);
 
         let params = [
@@ -1531,110 +1706,10 @@ impl GpuComputeSession {
         ];
 
         let t_up = Instant::now();
-        let buf_code = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("code"),
-                contents: &code_buf,
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-        let ir_init = vec![0u8; MAX_IR * std::mem::size_of::<GpuIrSlot>()];
-        let buf_ir = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ir"),
-                contents: &ir_init,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            });
-        let leaders_init = vec![0u32; MAX_IR];
-        let buf_leaders = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("leaders"),
-                contents: bytemuck::cast_slice(&leaders_init),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-        let blocks_init = vec![0u32; MAX_BLOCKS * 8];
-        let buf_blocks = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("blocks"),
-                contents: bytemuck::cast_slice(&blocks_init),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            });
-        let edges_init = vec![0u32; MAX_EDGES * 4];
-        let buf_edges = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("edges"),
-                contents: bytemuck::cast_slice(&edges_init),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            });
-        let meta_init = [0u32; 8];
-        let buf_meta = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("meta"),
-                contents: bytemuck::cast_slice(&meta_init),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            });
-        let emit_init = vec![0u8; MAX_EMIT];
-        let buf_emit = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("emit"),
-                contents: &emit_init,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            });
-        let buf_params = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("params"),
-                contents: bytemuck::cast_slice(&params),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        self.queue.submit([]);
-        self.device.poll(wgpu::Maintain::Wait);
+        self.queue.write_buffer(&self.buf_code, 0, &code_buf);
+        self.queue
+            .write_buffer(&self.buf_params, 0, bytemuck::cast_slice(&params));
         let pcie_upload_ms = t_up.elapsed().as_secs_f64() * 1000.0;
-
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buf_code.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: buf_ir.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: buf_leaders.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: buf_blocks.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: buf_edges.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: buf_meta.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: buf_emit.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: buf_params.as_entire_binding(),
-                },
-            ],
-        });
 
         let t_dev = Instant::now();
         let mut encoder = self
@@ -1642,13 +1717,19 @@ impl GpuComputeSession {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("gpu-decomp-session"),
             });
+        encoder.clear_buffer(&self.buf_ir, 0, None);
+        encoder.clear_buffer(&self.buf_leaders, 0, None);
+        encoder.clear_buffer(&self.buf_blocks, 0, None);
+        encoder.clear_buffer(&self.buf_edges, 0, None);
+        encoder.clear_buffer(&self.buf_meta, 0, None);
+        encoder.clear_buffer(&self.buf_emit, 0, None);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("decode_walk"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipe_decode);
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_bind_group(0, &self.bg, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
         {
@@ -1657,7 +1738,7 @@ impl GpuComputeSession {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipe_leaders);
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_bind_group(0, &self.bg, &[]);
             pass.dispatch_workgroups(((MAX_IR as u32) + 255) / 256, 1, 1);
         }
         {
@@ -1666,7 +1747,7 @@ impl GpuComputeSession {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipe_blocks);
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_bind_group(0, &self.bg, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
         {
@@ -1675,43 +1756,23 @@ impl GpuComputeSession {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipe_emit);
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_bind_group(0, &self.bg, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
+        encoder.copy_buffer_to_buffer(&self.buf_meta, 0, &self.read_meta, 0, 32);
+        encoder.copy_buffer_to_buffer(&self.buf_emit, 0, &self.read_emit, 0, MAX_EMIT as u64);
         self.queue.submit(Some(encoder.finish()));
         self.device.poll(wgpu::Maintain::Wait);
         let device_ms = t_dev.elapsed().as_secs_f64() * 1000.0;
 
         let t_dn = Instant::now();
-        let read_meta = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("read_meta"),
-            size: (8 * 4) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let read_emit = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("read_emit"),
-            size: MAX_EMIT as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut enc2 = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("gpu-decomp-session-readback"),
-            });
-        enc2.copy_buffer_to_buffer(&buf_meta, 0, &read_meta, 0, 32);
-        enc2.copy_buffer_to_buffer(&buf_emit, 0, &read_emit, 0, MAX_EMIT as u64);
-        self.queue.submit(Some(enc2.finish()));
-        self.device.poll(wgpu::Maintain::Wait);
-
-        let meta = map_buffer_u32(&self.device, &read_meta, 8, HostReadKind::FinalDump)?;
+        let meta = map_buffer_u32(&self.device, &self.read_meta, 8, HostReadKind::FinalDump)?;
         let ir_count = meta[0] as usize;
         let block_count = meta[1] as usize;
         let edge_count = meta[2] as usize;
         let emit_len = (meta[3] as usize).min(MAX_EMIT);
         let emit_bytes =
-            map_buffer_bytes(&self.device, &read_emit, emit_len, HostReadKind::FinalDump)?;
+            map_buffer_bytes(&self.device, &self.read_emit, emit_len, HostReadKind::FinalDump)?;
         let multipass_c = String::from_utf8_lossy(&emit_bytes).into_owned();
         let pcie_download_ms = t_dn.elapsed().as_secs_f64() * 1000.0;
 
@@ -1751,6 +1812,8 @@ fn decompile_one_with_stats(
     stats: KernelPassStats,
     info: &GpuBackendInfo,
     elapsed_ms: f64,
+    structure_hints: &ghidrust_structure::StructureHints,
+    emit_hints: &crate::EmitHints,
 ) -> GpuFunctionDecompile {
     let max_insns = (max_bytes / 2).clamp(64, 512);
     let backend_tag = if info.hardware_gpu {
@@ -1761,8 +1824,14 @@ fn decompile_one_with_stats(
 
     // Synthesize rich readable structured C (Stage-1 -> Stage-0 -> renamed multipass kernel output)
     let (body_c, block_count, edge_count, insn_count, lift_ratio) =
-        match crate::decompile_stage1_at(prog, entry, max_insns, ghidrust_types::CallConv::Windows)
-        {
+        match crate::decompile_stage1_at_with_hints(
+            prog,
+            entry,
+            max_insns,
+            ghidrust_types::CallConv::Windows,
+            structure_hints,
+            emit_hints,
+        ) {
             Ok((d, s1)) if !s1.pseudo_c.trim().is_empty() => (
                 s1.pseudo_c,
                 d.blocks.len().max(stats.block_count),
@@ -1876,6 +1945,29 @@ fn finalize_batch_report(
     }
 }
 
+#[cfg(feature = "gpu")]
+static CACHED_GPU_SESSION: std::sync::Mutex<Option<GpuComputeSession>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(feature = "gpu")]
+fn with_cached_gpu_session<R>(
+    info: &GpuBackendInfo,
+    f: impl FnOnce(&GpuComputeSession) -> R,
+) -> Result<R, String> {
+    if !info.hardware_gpu {
+        return Err(info
+            .fallback_reason
+            .clone()
+            .unwrap_or_else(|| "no hardware GPU adapter detected".into()));
+    }
+    let mut guard = CACHED_GPU_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(GpuComputeSession::try_new(info)?);
+    }
+    let session = guard.as_ref().expect("cached GPU compute session");
+    Ok(f(session))
+}
+
 /// First-class single-function GPU decompile (in-memory structured result, no required disk write).
 pub fn gpu_decompile_function(
     prog: &Program,
@@ -1894,28 +1986,41 @@ pub fn gpu_decompile_function(
     let bytes_limit = max_bytes.clamp(16, MAX_CODE);
     let (code, _) = region_bytes(prog, entry, bytes_limit).map_err(|e| e.to_string())?;
 
-    let mut info = probe_gpu_backend();
-    let t_fn = Instant::now();
+    let mut info = cached_gpu_backend();
 
     #[cfg(feature = "gpu")]
-    let stats = match GpuComputeSession::try_new(&info) {
-        Ok(session) => match session.run_code(entry, &code) {
-            Ok(s) => s,
-            Err(reason) => {
-                info = GpuBackendInfo::cpu_fallback(reason);
-                run_cpu_multipass_stats(&name, entry, &code)
-            }
-        },
+    let (stats, fn_elapsed_ms) = match with_cached_gpu_session(&info, |session| {
+        let t_fn = Instant::now();
+        let res = session.run_code(entry, &code);
+        (res, t_fn.elapsed().as_secs_f64() * 1000.0)
+    }) {
+        Ok((Ok(s), ms)) => (s, ms),
+        Ok((Err(reason), _)) => {
+            info = GpuBackendInfo::cpu_fallback(reason);
+            let t_fn = Instant::now();
+            let s = run_cpu_multipass_stats(&name, entry, &code);
+            (s, t_fn.elapsed().as_secs_f64() * 1000.0)
+        }
         Err(reason) => {
             if info.hardware_gpu {
                 info = GpuBackendInfo::cpu_fallback(reason);
             }
-            run_cpu_multipass_stats(&name, entry, &code)
+            let t_fn = Instant::now();
+            let s = run_cpu_multipass_stats(&name, entry, &code);
+            (s, t_fn.elapsed().as_secs_f64() * 1000.0)
         }
     };
 
     #[cfg(not(feature = "gpu"))]
-    let stats = run_cpu_multipass_stats(&name, entry, &code);
+    let (stats, fn_elapsed_ms) = {
+        let t_fn = Instant::now();
+        let s = run_cpu_multipass_stats(&name, entry, &code);
+        (s, t_fn.elapsed().as_secs_f64() * 1000.0)
+    };
+
+    let t_stage = Instant::now();
+    let structure_hints = crate::structure_hints_from(prog);
+    let emit_hints = crate::EmitHints::from_program(prog);
 
     let func = decompile_one_with_stats(
         prog,
@@ -1924,7 +2029,9 @@ pub fn gpu_decompile_function(
         bytes_limit,
         stats,
         &info,
-        t_fn.elapsed().as_secs_f64() * 1000.0,
+        fn_elapsed_ms + t_stage.elapsed().as_secs_f64() * 1000.0,
+        &structure_hints,
+        &emit_hints,
     );
     let elapsed_ms = t_all.elapsed().as_secs_f64() * 1000.0;
     Ok(finalize_batch_report(
@@ -1966,57 +2073,62 @@ where
     let total = targets.len();
     let bytes_limit = max_bytes.clamp(16, MAX_CODE);
 
-    let mut info = probe_gpu_backend();
+    // Precompute hints once per batch so large binaries never rebuild call/RTTI maps per function.
+    let structure_hints = crate::structure_hints_from(prog);
+    let emit_hints = crate::EmitHints::from_program(prog);
+
+    let mut info = cached_gpu_backend();
     let mut results = Vec::with_capacity(total);
     let mut cancelled = false;
 
     #[cfg(feature = "gpu")]
-    let gpu_session = match GpuComputeSession::try_new(&info) {
-        Ok(s) => Some(s),
-        Err(reason) => {
-            if info.hardware_gpu {
-                info = GpuBackendInfo::cpu_fallback(reason);
+    {
+        match with_cached_gpu_session(&info, |session| {
+            for (idx, (entry, name)) in targets.iter().enumerate() {
+                if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+                    cancelled = true;
+                    break;
+                }
+                let Ok((code, _)) = region_bytes(prog, *entry, bytes_limit) else {
+                    continue;
+                };
+                let t_fn = Instant::now();
+                let stats = session
+                    .run_code(*entry, &code)
+                    .unwrap_or_else(|_| run_cpu_multipass_stats(name, *entry, &code));
+                let rec = decompile_one_with_stats(
+                    prog,
+                    *entry,
+                    name,
+                    bytes_limit,
+                    stats,
+                    &info,
+                    t_fn.elapsed().as_secs_f64() * 1000.0,
+                    &structure_hints,
+                    &emit_hints,
+                );
+                on_function(idx + 1, total, &rec);
+                results.push(rec);
             }
-            None
-        }
-    };
-
-    #[cfg(feature = "gpu")]
-    if let Some(session) = gpu_session {
-        for (idx, (entry, name)) in targets.iter().enumerate() {
-            if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
-                cancelled = true;
-                break;
+        }) {
+            Ok(()) => {
+                let elapsed_ms = t_all.elapsed().as_secs_f64() * 1000.0;
+                return Ok(finalize_batch_report(
+                    info,
+                    "batch_all",
+                    prog.name.clone(),
+                    total,
+                    cancelled,
+                    elapsed_ms,
+                    results,
+                ));
             }
-            let Ok((code, _)) = region_bytes(prog, *entry, bytes_limit) else {
-                continue;
-            };
-            let t_fn = Instant::now();
-            let stats = session
-                .run_code(*entry, &code)
-                .unwrap_or_else(|_| run_cpu_multipass_stats(name, *entry, &code));
-            let rec = decompile_one_with_stats(
-                prog,
-                *entry,
-                name,
-                bytes_limit,
-                stats,
-                &info,
-                t_fn.elapsed().as_secs_f64() * 1000.0,
-            );
-            on_function(idx + 1, total, &rec);
-            results.push(rec);
+            Err(reason) => {
+                if info.hardware_gpu {
+                    info = GpuBackendInfo::cpu_fallback(reason);
+                }
+            }
         }
-        let elapsed_ms = t_all.elapsed().as_secs_f64() * 1000.0;
-        return Ok(finalize_batch_report(
-            info,
-            "batch_all",
-            prog.name.clone(),
-            total,
-            cancelled,
-            elapsed_ms,
-            results,
-        ));
     }
 
     // Multi-threaded deterministic CPU fallback processed in responsive chunks
@@ -2045,6 +2157,8 @@ where
                     stats,
                     &info,
                     t_fn.elapsed().as_secs_f64() * 1000.0,
+                    &structure_hints,
+                    &emit_hints,
                 ))
             })
             .collect();
@@ -2231,7 +2345,7 @@ mod tests {
 
     #[test]
     fn gpu_branchy_code_region_equivalence() {
-        // Branchy bytes — not PE entry. GPU when available; CPU fallback on headless CI.
+        // Branchy bytes (not PE entry). GPU when available; CPU fallback on headless CI.
         // xor; je +4; xor; ret; pop; ret  → multiple blocks + jcc edges
         let code = vec![0x31, 0xc0, 0x74, 0x04, 0x31, 0xc0, 0xc3, 0x5d, 0xc3];
         let entry = 0x1000u64;
@@ -2380,5 +2494,93 @@ mod tests {
                 .expect("cancelled batch");
         assert!(rep.cancelled);
         assert_eq!(rep.functions_decompiled, 0);
+    }
+
+    #[test]
+    fn discover_gpu_batch_targets_excludes_non_executable_data_symbols() {
+        use ghidrust_core::{MemoryBlock, SymbolInfo};
+        let mut prog = Program::new("synth_game.exe".into(), "PE32+");
+        prog.image_base = 0x14000_0000;
+        prog.entry = Some(0x14000_1000);
+        prog.blocks.push(MemoryBlock {
+            name: ".text".into(),
+            va: 0x14000_1000,
+            size: 64,
+            bytes: vec![0x55, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0x5d, 0xc3],
+            readable: true,
+            writable: false,
+            executable: true,
+        });
+        prog.blocks.push(MemoryBlock {
+            name: ".rdata".into(),
+            va: 0x14000_2000,
+            size: 64,
+            bytes: vec![0x63u8; 64],
+            readable: true,
+            writable: false,
+            executable: false,
+        });
+        // Add 33 non-executable data symbols (e.g. crypto constants / data labels)
+        for i in 0..33u64 {
+            prog.analysis.symbols.push(SymbolInfo {
+                va: 0x14000_2000 + i,
+                name: format!("AES_SBOX_{i}"),
+                demangled: None,
+            });
+        }
+        // Only the executable entry point should be queued (1, not 34)
+        let targets = discover_gpu_batch_targets(&prog, None);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].0, 0x14000_1000);
+
+        let rep = gpu_decompile_program_batch(&prog, 256, None).expect("batch");
+        assert_eq!(rep.total_functions, targets.len());
+        assert_eq!(rep.functions_decompiled, targets.len());
+    }
+
+    #[test]
+    fn gpu_decompile_large_unanalyzed_binary_skips_slow_rtti_scan() {
+        use ghidrust_core::MemoryBlock;
+        let mut prog = Program::new("large_game.exe".into(), "PE32+");
+        prog.image_base = 0x14000_0000;
+        prog.entry = Some(0x14000_1000);
+        prog.blocks.push(MemoryBlock {
+            name: ".text".into(),
+            va: 0x14000_1000,
+            size: 64,
+            bytes: vec![0x55, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0x5d, 0xc3],
+            readable: true,
+            writable: false,
+            executable: true,
+        });
+        // >16 MiB non-executable data section so whole-binary RTTI scan is bypassed
+        prog.blocks.push(MemoryBlock {
+            name: ".rdata".into(),
+            va: 0x14001_0000,
+            size: 20 * 1024 * 1024,
+            bytes: vec![0u8; 20 * 1024 * 1024],
+            readable: true,
+            writable: false,
+            executable: false,
+        });
+        // Verify EmitHints skips the whole-binary RTTI scan immediately on >16 MiB binaries.
+        let t_hints = Instant::now();
+        let hints = crate::EmitHints::from_program(&prog);
+        assert!(hints.vtable_classes.is_empty());
+        assert!(
+            t_hints.elapsed().as_millis() < 100,
+            "EmitHints::from_program stalled on large unanalyzed binary: {:?}",
+            t_hints.elapsed()
+        );
+        let rep = gpu_decompile_function(&prog, None, 256).expect("fast single gpu decompile");
+        assert_eq!(rep.functions_decompiled, 1);
+        assert_eq!(rep.total_functions, 1);
+        let fn_ms = rep.functions[0].elapsed_ms;
+        assert!(
+            fn_ms < 2000.0,
+            "large unanalyzed single-function GPU decompile stalled: {:.1} ms (total {:.1} ms)",
+            fn_ms,
+            rep.elapsed_ms
+        );
     }
 }

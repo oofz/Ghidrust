@@ -241,7 +241,7 @@ ledger_rows! {
     "startup.heading", "Ghidrust", "project", "ui_startup_picker", "project";
     "startup.tagline", "Open a project to reverse engineer", "project", "ui_startup_picker", "project";
     "startup.recents", "Recent projects", "project", "recent_projects", "project";
-    "startup.empty", "No recent projects — open or create one below.", "project", "recent_projects", "project";
+    "startup.empty", "No recent projects - open or create one below.", "project", "recent_projects", "project";
     "startup.open", "Open existing project…", "project", "browse_and_open_project", "project";
     "startup.name", "Name:", "project", "project_name_input", "project";
     "startup.create", "Create new project…", "project", "browse_and_create_project", "project";

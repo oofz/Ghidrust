@@ -501,10 +501,10 @@ fn cmd_decode_magic(args: &[String], json: bool) -> ExitCode {
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
     } else if let Some(s) = &result.output_utf8 {
         println!("{s}");
-        eprintln!("{} — {:?}", result.message, result.recipe_applied);
+        eprintln!("{} - {:?}", result.message, result.recipe_applied);
     } else {
         println!("{}", result.output_hex);
-        eprintln!("{} — {:?}", result.message, result.recipe_applied);
+        eprintln!("{} - {:?}", result.message, result.recipe_applied);
     }
     ExitCode::SUCCESS
 }

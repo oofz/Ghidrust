@@ -1124,7 +1124,7 @@ pub fn cmd_cfg(args: &[String], json_out: bool) -> ExitCode {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap());
             } else {
                 println!(
-                    "CFG {} @ {} — {} blocks, {} edges, {} insns",
+                    "CFG {} @ {} - {} blocks, {} edges, {} insns",
                     v["name"].as_str().unwrap_or(""),
                     v["entry"].as_str().unwrap_or(""),
                     v["block_count"],

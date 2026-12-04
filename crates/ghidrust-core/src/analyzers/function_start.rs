@@ -1,4 +1,4 @@
-//! Function Start Search — PE pdata/exports first, then entry, symbols, prologues.
+//! Function Start Search - PE pdata/exports first, then entry, symbols, prologues.
 
 use super::AnalyzerOutput;
 use crate::error::Result;
@@ -10,7 +10,7 @@ use crate::program::{FunctionInfo, FunctionSeedKind, Program};
 pub fn run(prog: &mut Program) -> Result<AnalyzerOutput> {
     let mut seeds: Vec<(u64, FunctionSeedKind, Option<u64>, Option<String>)> = Vec::new();
 
-    // 1) PE Exception Directory — authoritative begins/ends (mandatory PE64 pass).
+    // 1) PE Exception Directory - authoritative begins/ends (mandatory PE64 pass).
     let runtime: Vec<RuntimeFunction> = parse_runtime_functions(prog);
     for rf in &runtime {
         seeds.push((rf.begin_va, FunctionSeedKind::Pdata, Some(rf.end_va), None));
@@ -43,7 +43,7 @@ pub fn run(prog: &mut Program) -> Result<AnalyzerOutput> {
         }
     }
 
-    // 5) Prologue scan: push rbp; mov rbp, rsp — and standalone sub rsp, imm.
+    // 5) Prologue scan: push rbp; mov rbp, rsp - and standalone sub rsp, imm.
     for block in prog.exec_blocks() {
         let b = &block.bytes;
         let mut i = 0;

@@ -1,7 +1,7 @@
 //! **Ghidrust SSA layer**: CFG construction, dominators, and full Cytron-
 //! style SSA rename over [`ghidrust_ir::IrSequence`].
 //!
-//! `/Features/Decompiler` is the *reference* — implementation is
+//! `/Features/Decompiler` is the *reference* - implementation is
 //! hand-rolled (no third-party SSA crates at runtime)
 //! policy.
 //!
@@ -19,7 +19,7 @@
 //!   phi nodes and versioned operands ready for structuring / type recovery
 //!   / Stage-1 C emit.
 //! * [`ssa::copy_propagate`] is a small first-cut dataflow pass that walks
-//!   `Copy` chains — the seed of Stage-1 expression recovery.
+//!   `Copy` chains - the seed of Stage-1 expression recovery.
 
 pub mod ssa;
 
@@ -179,7 +179,7 @@ fn intersect(idom: &[u32], rpo_of: &[u32], mut b1: u32, mut b2: u32) -> u32 {
             b2 = next;
         }
         if rpo_of[b1 as usize] == rpo_of[b2 as usize] && b1 != b2 {
-            // Distinct unreachable siblings — fall back to entry to keep the
+            // Distinct unreachable siblings - fall back to entry to keep the
             // walk finite.
             return ENTRY_BLOCK;
         }
@@ -417,7 +417,7 @@ fn block_last_source_address(seq: &IrSequence, bb: &BasicBlock) -> Option<u64> {
     last
 }
 
-/// Convenience: the set of varnodes written by each block (`defs[i]`) — input
+/// Convenience: the set of varnodes written by each block (`defs[i]`) - input
 /// to Cytron phi placement. Deliberately returns owned data so callers can
 /// mutate without borrowing the CFG.
 pub fn block_defs(cfg: &Cfg) -> Vec<HashSet<(ghidrust_ir::AddrSpace, u64)>> {
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn phi_placement_returns_join_for_shared_def() {
-        // Two blocks both write RAX before joining — the join should need a phi.
+        // Two blocks both write RAX before joining - the join should need a phi.
         let mut seq = IrSequence::new();
         let rax = Varnode::register(0, 8);
         // Block 0: cbranch to 0x100

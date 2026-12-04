@@ -302,7 +302,7 @@ fn check_wow64(h: HANDLE) -> Result<(), ProcessError> {
     if ok != 0 && wow != 0 {
         return Err(ProcessError::new(
             ProcessErrorCode::Wow64Rejected,
-            "target is WOW64 (32-bit); use a 32-bit tool or 64-bit target — rejected for honesty",
+            "target is WOW64 (32-bit); use a 32-bit tool or 64-bit target - rejected for honesty",
         ));
     }
     Ok(())
@@ -351,7 +351,7 @@ pub fn launch_debug(
     if suspended {
         flags |= CREATE_SUSPENDED;
     }
-    // Also allow DEBUG_PROCESS for child inheritance off — ONLY_THIS is enough.
+    // Also allow DEBUG_PROCESS for child inheritance off - ONLY_THIS is enough.
     let _ = DEBUG_PROCESS;
     launch_with_flags(image, args, cwd, flags)
 }

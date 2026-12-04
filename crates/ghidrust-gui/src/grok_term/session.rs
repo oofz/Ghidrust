@@ -324,7 +324,7 @@ fn read_loop(
 /// Encode egui key events into bytes for the PTY (xterm-ish).
 ///
 /// Tuned for Grok Build TUI chords (`Ctrl+P/C/D/L/V…`, `Shift+Arrow`, `Alt+V`,
-/// `Ctrl+Enter`, `Shift+Tab`) — see grok-build `03-keyboard-shortcuts.md`.
+/// `Ctrl+Enter`, `Shift+Tab`) - see grok-build `03-keyboard-shortcuts.md`.
 /// Plain printable characters are left to [`egui::Event::Text`].
 pub fn encode_key(key: egui::Key, modifiers: egui::Modifiers) -> Option<Vec<u8>> {
     use egui::Key;
@@ -339,14 +339,14 @@ pub fn encode_key(key: egui::Key, modifiers: egui::Modifiers) -> Option<Vec<u8>>
                 return Some(b"\x1b[27;5;13~".to_vec());
             }
             if alt || shift {
-                // Shift/Alt+Enter — newline / multiline send in Grok
+                // Shift/Alt+Enter - newline / multiline send in Grok
                 return Some(b"\x1b\r".to_vec());
             }
             return Some(vec![b'\r']);
         }
         Key::Tab => {
             if shift {
-                return Some(b"\x1b[Z".to_vec()); // Backtab — cycle mode
+                return Some(b"\x1b[Z".to_vec()); // Backtab - cycle mode
             }
             return Some(vec![b'\t']);
         }

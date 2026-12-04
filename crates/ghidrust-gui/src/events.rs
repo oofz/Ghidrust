@@ -21,7 +21,7 @@ pub enum GhidrustEvent {
         source: EventSource,
         location: NavLocation,
     },
-    /// Program was mutated — every downstream pane invalidates its cache.
+    /// Program was mutated - every downstream pane invalidates its cache.
     ProgramMutated { kind: MutationKind },
     /// A new program was activated / opened.
     ProgramActivated { name: String },
@@ -29,7 +29,7 @@ pub enum GhidrustEvent {
 
 /// Pane / plugin that emitted an event.
 ///
-/// Only sources that currently publish are listed — add a variant when a producer lands.
+/// Only sources that currently publish are listed - add a variant when a producer lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventSource {
     Listing,

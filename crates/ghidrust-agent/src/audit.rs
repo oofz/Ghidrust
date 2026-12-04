@@ -1,4 +1,4 @@
-//! NDJSON audit log — every tool call the agent performs (approved or denied)
+//! NDJSON audit log - every tool call the agent performs (approved or denied)
 //! is persisted to `<project>/agent-audit.ndjson`.
 //!
 //! Fields per record are stable and grep-friendly. The file is append-only so
@@ -33,7 +33,7 @@ pub struct AuditRecord {
     /// SHA-agnostic short hash (16 hex chars) of the arg JSON so the log stays
     /// small but arguments are still identifiable.
     pub args_hash: String,
-    /// First 512 bytes of the arg JSON — enough to eyeball, small enough to
+    /// First 512 bytes of the arg JSON - enough to eyeball, small enough to
     /// keep the audit file readable.
     pub args_preview: String,
     pub verdict: AuditVerdict,

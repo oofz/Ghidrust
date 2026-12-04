@@ -1,9 +1,9 @@
 //! Ghidrust GUI Script Manager, Text Editor, and MCP REPL panes.
 //!
-//! - **Script Manager** — catalog of shipped Ghidrust MCP tools (non-network).
+//! - **Script Manager** - catalog of shipped Ghidrust MCP tools (non-network).
 //!   `Run` invokes `ghidrust` CLI (when mappable) or `ghidrust mcp` tools/call.
-//! - **Text Editor** — multi-tab in-memory editor for scripts on disk.
-//! - **MCP REPL** — line-oriented `tool_name` / `tool_name {json}` → MCP/CLI.
+//! - **Text Editor** - multi-tab in-memory editor for scripts on disk.
+//! - **MCP REPL** - line-oriented `tool_name` / `tool_name {json}` → MCP/CLI.
 
 use crate::layout_tokens::FieldWidth;
 use crate::mcp_host::{invoke_tool, invoke_tool_with_session, parse_tool_line, McpStdioSession};
@@ -23,7 +23,7 @@ pub struct ScriptEntry {
     pub key_binding: String,
 }
 
-/// Built-in catalog — real `ghidrust mcp` tool names (excludes all `net_*`).
+/// Built-in catalog - real `ghidrust mcp` tool names (excludes all `net_*`).
 pub fn builtin_catalog() -> Vec<ScriptEntry> {
     let s = |name: &str, cat: &str, desc: &str| ScriptEntry {
         name: name.into(),
@@ -371,7 +371,7 @@ impl TextEditorState {
         let Some(path) = tab.path.clone() else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "no path — use Save As…",
+                "no path - use Save As…",
             ));
         };
         std::fs::write(&path, &tab.body)?;
@@ -625,7 +625,7 @@ pub fn render_text_editor(
     ui.separator();
 
     if state.tabs.is_empty() {
-        ui.weak("No files open — click Open… or New to start.");
+        ui.weak("No files open - click Open… or New to start.");
         return req;
     }
 
@@ -819,7 +819,7 @@ mod tests {
         assert!(r.transcript[0].prompt);
         assert!(!r.transcript[1].prompt);
         assert!(r.input.is_empty());
-        // Response is either real JSON from CLI/MCP or a resolve error — never the old stub.
+        // Response is either real JSON from CLI/MCP or a resolve error - never the old stub.
         assert!(!r.transcript[1].text.contains("Backend pending"));
     }
 }

@@ -78,7 +78,7 @@ pub fn detect_capture_file(
     detect_frames(&frames, rules, owners)
 }
 
-/// Detect without depending on capture crate at type level for unit tests — frames supplied.
+/// Detect without depending on capture crate at type level for unit tests - frames supplied.
 pub fn detect_frames(
     frames: &[Frame],
     rules: &CompiledRuleset,

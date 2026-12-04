@@ -36,7 +36,7 @@ fn decompile_tiny_pe_nonempty_structure() {
         String::from_utf8_lossy(&out.stderr)
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
-    // Both stage shapes carry a `pseudo_c` — top-level for Stage-0, under
+    // Both stage shapes carry a `pseudo_c` - top-level for Stage-0, under
     // `decompile.pseudo_c` for Stage-0.5 / Stage-1.
     let pseudo = v["pseudo_c"]
         .as_str()

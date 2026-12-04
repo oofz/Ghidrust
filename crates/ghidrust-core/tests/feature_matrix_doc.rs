@@ -48,7 +48,7 @@ fn lab_run_all_analyzers_ok_with_structured_primary() {
         if *name == "WindowsPE x86 PE RTTI Analyzer" {
             continue;
         }
-        // Fresh program each time — sequential runs would fill all starts so AIF has no gaps.
+        // Fresh program each time - sequential runs would fill all starts so AIF has no gaps.
         let mut prog = load_path(fixture_path("analysis_lab.pe")).unwrap();
         if *name == "Aggressive Instruction Finder" {
             run_analyzers(&mut prog, &["Function Start Search"]).unwrap();

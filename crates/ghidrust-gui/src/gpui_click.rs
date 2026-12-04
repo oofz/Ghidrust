@@ -149,6 +149,12 @@ pub struct ClickState {
     pub gpu_batch_report: Option<ghidrust_decomp::GpuDecompileBatchReport>,
     /// Last `.gdecomp` export path written by `gpu.export`.
     pub gpu_export_path: Option<PathBuf>,
+    /// Dialog::Gpu option: run Auto Analysis first when binary is not yet analyzed.
+    pub gpu_analyze_first: bool,
+    /// Dialog::Gpu scope: true = all discovered functions, false = current function only.
+    pub gpu_scope_all: bool,
+    /// Dialog::Gpu optional function limit (`None` = all discovered functions).
+    pub gpu_batch_cap: Option<usize>,
     /// Background worker requests drained by `gpui_shell::Shell::put_click`.
     pub(crate) pending_jobs: Vec<PendingJobRequest>,
 }
@@ -238,6 +244,9 @@ impl Default for ClickState {
             gpu_batch_cancelling: false,
             gpu_batch_report: None,
             gpu_export_path: None,
+            gpu_analyze_first: true,
+            gpu_scope_all: true,
+            gpu_batch_cap: None,
             pending_jobs: Vec::new(),
         }
     }
@@ -406,6 +415,13 @@ pub const GPUI_ACTIONS: &[&str] = &[
     "analysis.dlg.gpu",
     "analysis.dlg.gpu_batch_after",
     "analysis.dlg.load_file",
+    "gpu.dlg.analyze_first",
+    "gpu.dlg.scope.all",
+    "gpu.dlg.scope.current",
+    "gpu.dlg.cap.all",
+    "gpu.dlg.cap.100",
+    "gpu.dlg.cap.500",
+    "gpu.dlg.run",
     "az-missing",
     "launch-pick",
     "launch-go",
@@ -804,7 +820,7 @@ pub fn perform(id: &str, st: &mut ClickState) {
                 il2cpp_meta(st);
             } else {
                 show_tool(st, "specialty");
-                say(st, "IL2CPP Metadata — pick global-metadata.dat");
+                say(st, "IL2CPP Metadata - pick global-metadata.dat");
             }
         }
         "pane.pane_il2cpp_icalls" => il2cpp_icalls(st),
@@ -1088,8 +1104,40 @@ pub fn perform(id: &str, st: &mut ClickState) {
         }
         "decompile.gpu" | "reverse.decomp.gpu" | "gpu-run" => gpu_decompile(st),
         "gpu.batch" | "gpu-batch" | "analysis.gpu_batch" | "reverse.decomp.gpu_batch" => {
-            gpu_batch_decompile(st)
+            gpu_batch_decompile_capped(st, st.gpu_batch_cap)
         }
+        "gpu.dlg.analyze_first" => {
+            st.gpu_analyze_first = !st.gpu_analyze_first;
+            say(
+                st,
+                if st.gpu_analyze_first {
+                    "Run Auto Analysis first before GPU Decompile: on"
+                } else {
+                    "Run Auto Analysis first before GPU Decompile: off"
+                },
+            );
+        }
+        "gpu.dlg.scope.all" => {
+            st.gpu_scope_all = true;
+            say(st, "GPU Decompile scope: all discovered functions");
+        }
+        "gpu.dlg.scope.current" => {
+            st.gpu_scope_all = false;
+            say(st, "GPU Decompile scope: current function only");
+        }
+        "gpu.dlg.cap.all" => {
+            st.gpu_batch_cap = None;
+            say(st, "GPU batch limit: all discovered functions");
+        }
+        "gpu.dlg.cap.100" => {
+            st.gpu_batch_cap = Some(100);
+            say(st, "GPU batch limit: first 100 functions");
+        }
+        "gpu.dlg.cap.500" => {
+            st.gpu_batch_cap = Some(500);
+            say(st, "GPU batch limit: first 500 functions");
+        }
+        "gpu.dlg.run" => gpu_dialog_run(st),
         "gpu.load_and_batch" | "reverse.open_and_gpu_decompile" => {
             open_project_file_reverse(st, PostLoadAction::GpuBatchDecompile)
         }
@@ -1171,7 +1219,7 @@ pub fn perform(id: &str, st: &mut ClickState) {
                     Err(e) => say(st, e),
                 }
             } else if !st.network.ips_elevated {
-                say(st, "privilege_required — run as Administrator");
+                say(st, "privilege_required - run as Administrator");
             } else if !st.network.ips_enabled {
                 say(st, "Auto-quarantine requires IPS enabled");
             } else if st.network.auto_quarantine_confirmed {
@@ -1203,7 +1251,7 @@ pub fn perform(id: &str, st: &mut ClickState) {
         "restore" => {
             let id = st.line.trim().to_string();
             if id.is_empty() {
-                say(st, "no vault item — nothing was restored");
+                say(st, "no vault item - nothing was restored");
             } else {
                 match st.network.click_restore(&id) {
                     Ok(report) => say(st, format!("restore {}", report.restored_to)),
@@ -1549,7 +1597,7 @@ pub fn perform(id: &str, st: &mut ClickState) {
         "net.dig.open_listing" => {
             let p = st.network.dig_path.trim().to_string();
             if p.is_empty() {
-                say(st, "Dig path empty — cannot open Listing");
+                say(st, "Dig path empty - cannot open Listing");
             } else {
                 st.line = p;
                 decompile_target_path(st, true);
@@ -1697,7 +1745,7 @@ pub fn perform(id: &str, st: &mut ClickState) {
         "grok-rescan" | "grok.rescan" => {
             let msg = match ghidrust_agent::grok_binary_path() {
                 Some(path) => format!("Found grok at {}", path.display()),
-                None => "grok not found on PATH — install first".into(),
+                None => "grok not found on PATH - install first".into(),
             };
             st.grok_note = msg.clone();
             say(st, msg);
@@ -1926,7 +1974,7 @@ fn import_file(st: &mut ClickState) {
                 if has_saved {
                     format!("Imported & loaded {name} with saved analysis")
                 } else {
-                    format!("Imported & loaded {name} — click Auto Analyze to discover functions")
+                    format!("Imported & loaded {name} - click Auto Analyze to discover functions")
                 },
             );
         }
@@ -2156,7 +2204,7 @@ fn take_program_opts(
         if saved {
             format!("Loaded {name} with saved analysis")
         } else {
-            format!("Loaded {name} — not analyzed yet (click Choose Analyzers or Quick Auto Analyze)")
+            format!("Loaded {name} - not analyzed yet (click Choose Analyzers or Quick Auto Analyze)")
         },
     );
 }
@@ -2172,12 +2220,12 @@ fn save_analysis(st: &mut ClickState) {
         return;
     }
     let Some(id) = active else {
-        say(st, "no active project file — import a binary into a project");
+        say(st, "no active project file - import a binary into a project");
         return;
     };
     let listing = current_listing(st);
     let Some(project) = st.project.as_ref() else {
-        say(st, "no active project file — import a binary into a project");
+        say(st, "no active project file - import a binary into a project");
         return;
     };
     let Some(prog) = st.program.as_ref() else {
@@ -2328,6 +2376,7 @@ fn close_program(st: &mut ClickState) {
     st.gpu_batch_cancelling = false;
     st.gpu_batch_report = None;
     st.gpu_export_path = None;
+    st.gpu_batch_cap = None;
     st.banner = None;
     st.nav_filter.clear();
     st.listing_va = None;
@@ -3172,7 +3221,7 @@ fn nav_function(st: &mut ClickState, next: bool) {
         .map(|func| func.entry)
         .collect();
     if entries.is_empty() {
-        say(st, "No functions — run Function Start Search");
+        say(st, "No functions - run Function Start Search");
         return;
     }
     entries.sort();
@@ -3248,7 +3297,7 @@ fn nav_bookmark(st: &mut ClickState, next: bool) {
     }
     let vas = bookmark_vas(st);
     if vas.is_empty() {
-        say(st, "No bookmarks — Bookmarks → Add");
+        say(st, "No bookmarks - Bookmarks → Add");
         return;
     }
     let cur = st.listing_va.unwrap_or(if next { 0 } else { u64::MAX });
@@ -3275,7 +3324,7 @@ fn show_bookmarks(st: &mut ClickState) {
     show_tool(st, "bookmarks");
     if rows.is_empty() {
         st.hits.clear();
-        say(st, "No bookmarks — Bookmarks → Add");
+        say(st, "No bookmarks - Bookmarks → Add");
         return;
     }
     st.hits = rows
@@ -3297,7 +3346,7 @@ fn bookmarks_delete_cursor(st: &mut ClickState) {
         return;
     }
     let Some(va) = st.listing_va else {
-        say(st, "No cursor VA — click a Listing line first");
+        say(st, "No cursor VA - click a Listing line first");
         return;
     };
     let prog = st.program_mut().unwrap();
@@ -3503,7 +3552,7 @@ fn toggle_network_tool(st: &mut ClickState) {
 
 fn wait_stop(st: &mut ClickState) {
     let Some(sid) = st.debugger.session.as_ref().map(|s| s.session_id.clone()) else {
-        say(st, "no debug session — wait stop");
+        say(st, "no debug session - wait stop");
         return;
     };
     if !st.debugger.is_debug_mode() {
@@ -3523,7 +3572,7 @@ fn wait_stop(st: &mut ClickState) {
 
 fn refresh_debug(st: &mut ClickState) {
     if st.debugger.session.is_none() {
-        say(st, "no debug session — refresh debug");
+        say(st, "no debug session - refresh debug");
         return;
     }
     if !st.debugger.is_debug_mode() {
@@ -3609,7 +3658,7 @@ fn run_analyze(st: &mut ClickState) {
     }
     if st.analysis_active {
         st.dialog = None;
-        say(st, "Analysis already running — click Cancel to stop");
+        say(st, "Analysis already running - click Cancel to stop");
         return;
     }
     st.analysis_file = st
@@ -3658,7 +3707,7 @@ fn cancel_analysis(st: &mut ClickState) {
 
 fn add_bookmark(st: &mut ClickState, kind: CommentKind, label: &str) {
     let Some(va) = st.listing_va else {
-        say(st, "No cursor VA — click a Listing line first");
+        say(st, "No cursor VA - click a Listing line first");
         return;
     };
     let text = if st.line.trim().is_empty() {
@@ -3738,7 +3787,7 @@ fn show_about(st: &mut ClickState) {
     say(
         st,
         format!(
-            "Ghidrust {} — CodeBrowser shell; Ghidnet wave={} native={} capture={} caps=[{}] · {}",
+            "Ghidrust {} - CodeBrowser shell; Ghidnet wave={} native={} capture={} caps=[{}] · {}",
             env!("CARGO_PKG_VERSION"),
             net.wave,
             net.native,
@@ -3950,7 +3999,7 @@ fn gpu_probe_now(st: &mut ClickState) {
     } else {
         say(
             st,
-            "CPU fallback — no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU",
+            "CPU fallback: no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU",
         );
     }
 }
@@ -3994,20 +4043,133 @@ fn gpu_decompile(st: &mut ClickState) {
     }
 }
 
+/// Format GPU decompile duration and throughput honestly (never shows `0.0 fn/s` for completed work).
+pub(crate) fn format_gpu_timing(done: usize, elapsed_ms: f64, fps: f64) -> String {
+    let time_str = if elapsed_ms >= 1000.0 {
+        format!("{:.2} s", elapsed_ms / 1000.0)
+    } else {
+        format!("{elapsed_ms:.1} ms")
+    };
+    if done == 0 {
+        return time_str;
+    }
+    let rate_str = if fps >= 0.1 {
+        format!("{fps:.1} fn/s")
+    } else {
+        format!("< 0.1 fn/s ({:.1} s/fn)", (elapsed_ms / 1000.0) / done as f64)
+    };
+    format!("{time_str} ({rate_str})")
+}
+
+fn gpu_dialog_run(st: &mut ClickState) {
+    if no_program(st) {
+        return;
+    }
+    if !st.gpu_scope_all {
+        gpu_decompile(st);
+        return;
+    }
+    if !st.analyzed && st.gpu_analyze_first {
+        if st.analysis_active {
+            say(st, "Analysis already running: click Cancel to stop");
+            return;
+        }
+        if st.gpu_batch_active {
+            say(st, "GPU batch decompile already running: click Cancel to stop");
+            return;
+        }
+        let selected: Vec<String> = if st.analyze_on.is_empty() {
+            ghidrust_core::analyzer_catalog()
+                .into_iter()
+                .filter(|a| a.default_enabled)
+                .map(|a| a.name)
+                .collect()
+        } else {
+            let enabled: Vec<String> = st
+                .analyze_on
+                .iter()
+                .filter(|(_, on)| *on)
+                .map(|(n, _)| n.clone())
+                .collect();
+            if enabled.is_empty() {
+                ghidrust_core::analyzer_catalog()
+                    .into_iter()
+                    .filter(|a| a.default_enabled)
+                    .map(|a| a.name)
+                    .collect()
+            } else {
+                enabled
+            }
+        };
+        if selected.is_empty() {
+            gpu_batch_decompile_capped(st, st.gpu_batch_cap);
+            return;
+        }
+        if st.arm_os {
+            st.analysis_file = st
+                .program
+                .as_ref()
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "program".into());
+            st.analysis_names = selected.clone();
+            st.analysis_index = 0;
+            st.analysis_finished = 0;
+            st.analysis_active = true;
+            st.analysis_cancelling = false;
+            st.banner = None;
+            st.dialog = Some("Gpu".into());
+            st.palette_open = false;
+            st.pending_jobs.push(PendingJobRequest::StartAnalysis {
+                names: selected,
+                use_gpu: st.analysis_gpu,
+                mark_analyzed: true,
+                focus_left_tab: None,
+                gpu_batch_after: true,
+            });
+            say(
+                st,
+                "Running Auto Analysis first, then GPU Batch Decompile...",
+            );
+            return;
+        }
+        let refs: Vec<&str> = selected.iter().map(String::as_str).collect();
+        match st
+            .program_mut()
+            .map(|prog| ghidrust_core::run_analyzers(prog, &refs))
+        {
+            Some(Ok(_)) => {
+                st.analyzed = true;
+                st.analysis_active = false;
+                st.decompiled_cache.clear();
+                st.gpu_batch_report = None;
+                gpu_batch_decompile_capped(st, st.gpu_batch_cap);
+            }
+            Some(Err(e)) => say(st, format!("error: {e}")),
+            None => say(st, "No program open"),
+        }
+        return;
+    }
+    gpu_batch_decompile_capped(st, st.gpu_batch_cap);
+}
+
 fn gpu_batch_decompile(st: &mut ClickState) {
+    gpu_batch_decompile_capped(st, None);
+}
+
+fn gpu_batch_decompile_capped(st: &mut ClickState, max_functions: Option<usize>) {
     if no_program(st) {
         return;
     }
     if st.gpu_batch_active {
         say(
             st,
-            "GPU batch decompile already running — click Cancel to stop",
+            "GPU batch decompile already running: click Cancel to stop",
         );
         return;
     }
     let _info = ensure_gpu_backend(st);
     let prog = st.program.as_deref().unwrap();
-    let total = ghidrust_decomp::discover_gpu_batch_targets(prog, None).len();
+    let total = ghidrust_decomp::discover_gpu_batch_targets(prog, max_functions).len();
     if total == 0 {
         say(st, "No executable functions discovered in binary");
         return;
@@ -4021,7 +4183,7 @@ fn gpu_batch_decompile(st: &mut ClickState) {
         st.gpu_batch_total = total;
         st.pending_jobs.push(PendingJobRequest::StartGpuBatch {
             max_bytes: 256,
-            max_functions: None,
+            max_functions,
         });
         say(
             st,
@@ -4029,7 +4191,7 @@ fn gpu_batch_decompile(st: &mut ClickState) {
         );
         return;
     }
-    match ghidrust_decomp::gpu_decompile_program_batch(prog, 256, None) {
+    match ghidrust_decomp::gpu_decompile_program_batch(prog, 256, max_functions) {
         Ok(report) => {
             let backend = ghidrust_decomp::GpuBackendInfo {
                 mode: report.backend_mode,
@@ -4040,7 +4202,7 @@ fn gpu_batch_decompile(st: &mut ClickState) {
                 summary: if report.hardware_gpu {
                     format!("Detected device: {} ({})", report.adapter, report.api)
                 } else {
-                    "CPU fallback — no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU".into()
+                    "CPU fallback: no hardware GPU adapter detected (runs identical parallel batch pipeline on CPU)".into()
                 },
                 fallback_reason: report.fallback_reason.clone(),
             };
@@ -4064,8 +4226,7 @@ fn gpu_batch_decompile(st: &mut ClickState) {
             }
             let done = report.functions_decompiled;
             let tot = report.total_functions;
-            let ms = report.elapsed_ms;
-            let fps = report.functions_per_sec;
+            let timing = format_gpu_timing(done, report.elapsed_ms, report.functions_per_sec);
             st.gpu_batch_active = false;
             st.gpu_batch_cancelling = false;
             st.gpu_batch_done = done;
@@ -4073,9 +4234,7 @@ fn gpu_batch_decompile(st: &mut ClickState) {
             st.gpu_batch_report = Some(report);
             say(
                 st,
-                format!(
-                    "GPU batch decompiled {done}/{tot} function(s) in {ms:.1} ms ({fps:.1} fn/s)"
-                ),
+                format!("GPU batch decompiled {done}/{tot} function(s) in {timing}"),
             );
         }
         Err(e) => say(st, format!("error: {e}")),
@@ -4162,7 +4321,7 @@ fn auto_analyze_now(st: &mut ClickState) {
         return;
     }
     if st.analysis_active {
-        say(st, "Analysis already running — click Cancel to stop");
+        say(st, "Analysis already running - click Cancel to stop");
         return;
     }
     let defaults: Vec<String> = ghidrust_core::analyzer_catalog()
@@ -4212,6 +4371,7 @@ fn auto_analyze_now(st: &mut ClickState) {
             st.analyzed = true;
             st.analysis_active = false;
             st.decompiled_cache.clear();
+            st.gpu_batch_report = None;
             st.decomp = None;
             st.decomp_record = None;
             if let Some(entry) = st.program.as_ref().and_then(|p| p.entry) {
@@ -4222,7 +4382,7 @@ fn auto_analyze_now(st: &mut ClickState) {
             auto_decompile(st);
             let prog = st.program.as_deref().unwrap();
             let stats = program_reverse_stats(prog);
-            let msg = format!("Analyzed {} — {}", prog.name, stats.counts_summary());
+            let msg = format!("Analyzed {}: {}", prog.name, stats.counts_summary());
             st.banner = Some(msg.clone());
             say(st, msg);
         }
@@ -4327,7 +4487,7 @@ fn extract_strings_now(st: &mut ClickState) {
     }
     if st.arm_os {
         if st.analysis_active {
-            say(st, "Analysis already running — click Cancel to stop");
+            say(st, "Analysis already running - click Cancel to stop");
             return;
         }
         st.left_tab = "strings".into();
@@ -4383,7 +4543,7 @@ fn reverse_ctx_action(st: &mut ClickState, kind: &str) {
             st.workspace = "Search".into();
             st.capture_line = true;
             st.line.clear();
-            say(st, "Rename symbol — enter new name");
+            say(st, "Rename symbol - enter new name");
         }
         "bookmark" => open_dialog(st, "Bookmark"),
         "copy_va" => {
@@ -4420,7 +4580,7 @@ fn alert_id(st: &ClickState) -> String {
 fn tray_click(st: &mut ClickState, label: &str) {
     let id = alert_id(st);
     if id.is_empty() {
-        say(st, format!("no alert — {label}"));
+        say(st, format!("no alert - {label}"));
         return;
     }
     if label == tray::QUARANTINE {
@@ -4667,7 +4827,7 @@ fn focus_debug(st: &mut ClickState, title: &str) {
 
 fn debug_without_session(st: &mut ClickState, label: &str, call: impl FnOnce(&mut DebuggerState)) {
     if st.debugger.session.is_none() {
-        say(st, format!("no debug session — {label}"));
+        say(st, format!("no debug session - {label}"));
         return;
     }
     call(&mut st.debugger);
@@ -4774,7 +4934,7 @@ fn grok_stop(st: &mut ClickState) {
 
 fn probe_grok(st: &mut ClickState) {
     let Some(bin) = ghidrust_agent::grok_binary_path() else {
-        st.grok_note = "grok not found on PATH — install first".into();
+        st.grok_note = "grok not found on PATH - install first".into();
         say(st, st.grok_note.clone());
         return;
     };
@@ -5087,7 +5247,7 @@ fn parse_leading_va(text: &str) -> Option<u64> {
 
 fn display_hex(text: &str) -> String {
     if text.is_empty() {
-        "—".into()
+        "-".into()
     } else {
         format!("0x{text}")
     }
@@ -6770,5 +6930,91 @@ mod tests {
         perform("analysis.dlg.gpu_batch_after", &mut st);
         assert!(!st.analysis_gpu);
         assert!(!st.analysis_gpu_batch_after);
+    }
+
+    #[test]
+    fn gpu_dialog_options_analyze_first_scope_cap_and_honest_timing() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/analysis_lab.pe");
+        let mut st = ClickState::default();
+        st.picked = Some(fixture);
+        perform("file.load", &mut st);
+        assert!(st.program.is_some());
+        assert!(!st.analyzed);
+        assert!(st.gpu_analyze_first);
+        assert!(st.gpu_scope_all);
+        assert_eq!(st.gpu_batch_cap, None);
+
+        // 1. Live GPUI async mode (`arm_os = true`): unanalyzed + gpu_analyze_first => chains Auto Analysis -> GPU Batch
+        st.arm_os = true;
+        st.pending_jobs.clear();
+        perform("analysis.gpu_decompile", &mut st);
+        assert_eq!(st.dialog.as_deref(), Some("Gpu"));
+        perform("gpu.dlg.run", &mut st);
+        assert_eq!(st.dialog.as_deref(), Some("Gpu"));
+        assert_eq!(st.pending_jobs.len(), 1);
+        assert!(matches!(
+            &st.pending_jobs[0],
+            PendingJobRequest::StartAnalysis {
+                gpu_batch_after: true,
+                mark_analyzed: true,
+                ..
+            }
+        ));
+
+        // 2. Toggle analyze-first OFF -> gpu.dlg.run launches GPU batch directly
+        st.analysis_active = false;
+        st.pending_jobs.clear();
+        perform("gpu.dlg.analyze_first", &mut st);
+        assert!(!st.gpu_analyze_first);
+        perform("gpu.dlg.cap.100", &mut st);
+        assert_eq!(st.gpu_batch_cap, Some(100));
+        perform("gpu.dlg.run", &mut st);
+        assert_eq!(st.pending_jobs.len(), 1);
+        assert!(matches!(
+            &st.pending_jobs[0],
+            PendingJobRequest::StartGpuBatch {
+                max_functions: Some(100),
+                ..
+            }
+        ));
+
+        // 3. Scope = current function -> gpu.dlg.run runs single-function GPU decompile
+        st.gpu_batch_active = false;
+        st.pending_jobs.clear();
+        perform("gpu.dlg.scope.current", &mut st);
+        assert!(!st.gpu_scope_all);
+        perform("gpu.dlg.run", &mut st);
+        assert_eq!(st.pending_jobs.len(), 1);
+        assert!(matches!(
+            &st.pending_jobs[0],
+            PendingJobRequest::Decompile {
+                engine: DecompEngine::Gpu,
+                force: true,
+                ..
+            }
+        ));
+
+        // 4. Headless mode: analyze-first ON + scope all -> discovers all functions & batch decompiles
+        st.arm_os = false;
+        st.pending_jobs.clear();
+        perform("gpu.dlg.scope.all", &mut st);
+        perform("gpu.dlg.cap.all", &mut st);
+        perform("gpu.dlg.analyze_first", &mut st);
+        assert!(st.gpu_analyze_first);
+        assert!(st.gpu_scope_all);
+        assert_eq!(st.gpu_batch_cap, None);
+        perform("gpu.dlg.run", &mut st);
+        assert!(st.analyzed, "expected Auto Analysis to complete before GPU batch");
+        let rep = st.gpu_batch_report.as_ref().expect("gpu batch report");
+        assert!(rep.functions_decompiled >= 2);
+        assert_eq!(rep.functions_decompiled, rep.total_functions);
+
+        // 5. Timing formatter never displays misleading "0.0 fn/s" for completed work
+        let slow = format_gpu_timing(1, 65388.9, 1.0 / 65.3889);
+        assert!(!slow.contains("0.0 fn/s"), "slow timing must not say 0.0 fn/s: {slow}");
+        assert!(slow.contains("< 0.1 fn/s"), "{slow}");
+        let fast = format_gpu_timing(10, 42.5, 235.29);
+        assert!(fast.contains("42.5 ms") && fast.contains("235.3 fn/s"), "{fast}");
     }
 }

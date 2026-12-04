@@ -433,7 +433,7 @@ impl TerminalGrid {
                 } else if b == b'\r' {
                     self.cursor_col = 0;
                 } else if b == 0x07 {
-                    // BEL — ignore
+                    // BEL - ignore
                 } else if let Some(ch) = self.utf8.push(b) {
                     if !ch.is_control() {
                         self.put_char(ch);
@@ -461,7 +461,7 @@ impl TerminalGrid {
                     self.state = ParseState::Ground;
                 }
                 b'c' => {
-                    // RIS — soft reset
+                    // RIS - soft reset
                     self.attr = CellAttr::default();
                     self.cursor_col = 0;
                     self.cursor_row = 0;
@@ -524,7 +524,7 @@ impl TerminalGrid {
             self.cursor_col = 0;
             self.linefeed();
         }
-        // Not enough room for a wide glyph on this line — wrap first.
+        // Not enough room for a wide glyph on this line - wrap first.
         if width == 2 && self.cursor_col + 1 >= cols {
             self.cursor_col = 0;
             self.linefeed();
@@ -735,7 +735,7 @@ impl TerminalGrid {
                 self.active_mut().scroll_down(top, bottom, n, attr);
             }
             'n' if n(0, 0) == 6 => {
-                // CPR — host would reply; we ignore (Grok rarely needs it in embedded view)
+                // CPR - host would reply; we ignore (Grok rarely needs it in embedded view)
             }
             _ => {}
         }
@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(char_cell_width('\u{28FF}'), 1);
         assert_eq!(char_cell_width('─'), 1);
         assert_eq!(char_cell_width('│'), 1);
-        assert_eq!(char_cell_width('★'), 1); // ambiguous — terminals treat as 1
+        assert_eq!(char_cell_width('★'), 1); // ambiguous - terminals treat as 1
     }
 
     #[test]
@@ -1009,7 +1009,7 @@ mod tests {
         g.feed_bytes(b"Working... 2.2s");
         g.feed_bytes(b"\rResponding");
         assert_eq!(g.cell(0, 0).ch, 'R');
-        // 'g' from Working still at col 10 if not erased — proves EL is needed;
+        // 'g' from Working still at col 10 if not erased - proves EL is needed;
         // our host must at least not scramble columns.
         assert_eq!(g.cursor_col, "Responding".len());
     }

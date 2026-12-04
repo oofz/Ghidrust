@@ -9,7 +9,7 @@
 //! shim string for older layouts
 //! - Configure dialog data: Appearance theme ids + read-only plugin catalog
 //!
-//! Extracted per internal modularization notes — new UI panes land here
+//! Extracted per internal modularization notes - new UI panes land here
 //! instead of piling into `main.rs`.
 
 use serde::{Deserialize, Serialize};
@@ -117,7 +117,7 @@ fn sanitize(name: &str) -> String {
 }
 
 /// Plugin catalog surfaced by the Configure dialog. ships a full
-/// plugin picker — Ghidrust plugins are compile-time so this is a
+/// plugin picker - Ghidrust plugins are compile-time so this is a
 /// read-only list.
 #[derive(Debug, Clone, Copy)]
 pub struct PluginRow {
@@ -235,85 +235,85 @@ pub const PLUGIN_CATALOG: &[PluginRow] = &[
         name: "InterpreterPanelPlugin",
         kind: "Scripting",
         state: "Included · live",
-        description: "MCP REPL — stdio host to `ghidrust mcp` (non-network tools).",
+        description: "MCP REPL - stdio host to `ghidrust mcp` (non-network tools).",
     },
     PluginRow {
         name: "DebuggerTargetsPlugin",
         kind: "Debugger",
         state: "Included · live",
-        description: "Tabbed Debugger · Targets — process list + attach (Live Process Bridge).",
+        description: "Tabbed Debugger · Targets - process list + attach (Live Process Bridge).",
     },
     PluginRow {
         name: "DebuggerThreadsPlugin",
         kind: "Debugger",
         state: "Included · live",
-        description: "Tabbed Debugger · Threads — process_threads when attached in debug mode.",
+        description: "Tabbed Debugger · Threads - process_threads when attached in debug mode.",
     },
     PluginRow {
         name: "DebuggerModulesPlugin",
         kind: "Debugger",
         state: "Included · live",
-        description: "Tabbed Debugger · Modules — auto-populated on attach + Static Mappings.",
+        description: "Tabbed Debugger · Modules - auto-populated on attach + Static Mappings.",
     },
     PluginRow {
         name: "DebuggerRegionsPlugin",
         kind: "Debugger",
         state: "Included · live",
-        description: "Tabbed Debugger · Regions — VirtualQueryEx map auto-fetched on attach.",
+        description: "Tabbed Debugger · Regions - VirtualQueryEx map auto-fetched on attach.",
     },
     PluginRow {
         name: "DebuggerRegistersPlugin",
         kind: "Debugger",
         state: "Included · live",
-        description: "Tabbed Debugger · Registers — process_thread_context_get/set when attached.",
+        description: "Tabbed Debugger · Registers - process_thread_context_get/set when attached.",
     },
     PluginRow {
         name: "DebuggerStackPlugin",
         kind: "Debugger",
         state: "Included · live",
-        description: "Tabbed Debugger · Stack — process_stack when attached in debug mode.",
+        description: "Tabbed Debugger · Stack - process_stack when attached in debug mode.",
     },
     PluginRow {
         name: "DebuggerBreakpointsPlugin",
         kind: "Debugger",
         state: "Included · live",
-        description: "Tabbed Debugger · Breakpoints — process_break_set/clear/list in debug mode.",
+        description: "Tabbed Debugger · Breakpoints - process_break_set/clear/list in debug mode.",
     },
     PluginRow {
         name: "DebuggerMemoryBytesPlugin",
         kind: "Debugger",
         state: "Included · live",
-        description: "Tabbed Debugger · Memory Bytes — seeded at main module base on attach.",
+        description: "Tabbed Debugger · Memory Bytes - seeded at main module base on attach.",
     },
     PluginRow {
         name: "DebuggerWatchesPlugin",
         kind: "Debugger",
         state: "Included · live",
-        description: "Tabbed Debugger · Watches — process_watch_expr + scan when attached.",
+        description: "Tabbed Debugger · Watches - process_watch_expr + scan when attached.",
     },
     PluginRow {
         name: "DebuggerConsolePlugin",
         kind: "Debugger",
         state: "Included · live",
-        description: "Tabbed Debugger · Console — session event log + command entry.",
+        description: "Tabbed Debugger · Console - session event log + command entry.",
     },
     PluginRow {
         name: "NetworkConnectionsPlugin",
         kind: "Network",
         state: "Included · host tab",
-        description: "Network host · Connections — process/peer/state/confidence; Dig CTA (Window/Network menu).",
+        description: "Network host · Connections - process/peer/state/confidence; Dig CTA (Window/Network menu).",
     },
     PluginRow {
         name: "NetworkCapturePlugin",
         kind: "Network",
         state: "Included · host tab",
-        description: "Network host · Capture — iface/filter/start-stop; Flows; Detect/Pivots (in-process session).",
+        description: "Network host · Capture - iface/filter/start-stop; Flows; Detect/Pivots (in-process session).",
     },
     PluginRow {
         name: "NetworkAlertsPlugin",
         kind: "Network",
         state: "Included · host tab",
-        description: "Network host · Alerts — GNR severity queue with Dig closed-loop CTA.",
+        description: "Network host · Alerts - GNR severity queue with Dig closed-loop CTA.",
     },
 ];
 

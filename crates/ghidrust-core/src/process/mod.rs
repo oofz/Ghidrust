@@ -1,4 +1,4 @@
-//! Live Process Bridge (Windows) — observe + debug modes, discovery APIs.
+//! Live Process Bridge (Windows) - observe + debug modes, discovery APIs.
 //!
 //! - **observe** (default): PROCESS_VM_READ, modules, regions, resolve, scan, watch_read
 //! - **debug**: DebugActiveProcess / DEBUG_ONLY_THIS_PROCESS, break/step/regs/stack
@@ -34,7 +34,7 @@ use std::collections::HashMap;
 #[cfg(windows)]
 use std::sync::Mutex;
 
-/// Live session state — Windows-only (attach/launch never succeed elsewhere).
+/// Live session state - Windows-only (attach/launch never succeed elsewhere).
 #[cfg(windows)]
 struct Attached {
     pid: u32,
@@ -851,7 +851,7 @@ pub fn process_watch_expr(
 ) -> Result<WatchResult, String> {
     #[cfg(windows)]
     {
-        // watch_read for observe; full watch for debug — allow watch_read always
+        // watch_read for observe; full watch for debug - allow watch_read always
         let cap = with_sessions(|m| {
             m.get(session_id)
                 .map(|a| a.mode)

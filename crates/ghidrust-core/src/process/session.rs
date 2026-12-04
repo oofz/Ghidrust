@@ -11,7 +11,7 @@ pub enum SessionMode {
     #[default]
     Observe,
     Debug,
-    /// Reserved — patches / HW BP beyond software INT3. Not enabled this wave.
+    /// Reserved - patches / HW BP beyond software INT3. Not enabled this wave.
     Instrument,
 }
 

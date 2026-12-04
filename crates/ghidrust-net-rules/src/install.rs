@@ -22,7 +22,7 @@ pub struct InstallOpts {
     pub et_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dest_root: Option<String>,
-    /// Optional ET Pro oink code — never logged.
+    /// Optional ET Pro oink code - never logged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub et_code: Option<String>,
 }

@@ -1,4 +1,4 @@
-//! Suricata/ET-shaped rule parse — fail-closed per SID.
+//! Suricata/ET-shaped rule parse - fail-closed per SID.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

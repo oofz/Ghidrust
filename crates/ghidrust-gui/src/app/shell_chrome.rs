@@ -1,4 +1,4 @@
-//! Shell chrome — left rail, top bar, and status line.
+//! Shell chrome - left rail, top bar, and status line.
 //!
 //! Back, Forward, Go To, Bookmark, and the window shortcuts live in the command palette.
 //!
@@ -57,7 +57,7 @@ impl GhidrustApp {
                                 .unwrap_or_else(|| "finishing…".into());
                             (
                                 format!(
-                                    "Analyzing {} — {}/{} {cur}{}",
+                                    "Analyzing {} - {}/{} {cur}{}",
                                     j.file_label,
                                     (j.index + 1).min(n),
                                     n,

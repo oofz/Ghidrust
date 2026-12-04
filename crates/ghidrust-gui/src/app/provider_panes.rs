@@ -214,7 +214,7 @@ impl GhidrustApp {
                     win.default_size(WinTier::Md.size(&d))
                         .show(ctx, |ui| self.ui_mcp_repl_pane(ui, muted, primary));
                 }
-                // Agent Friction Closure §13 — tool panes (real backends).
+                // Agent Friction Closure §13 - tool panes (real backends).
                 PaneKind::Il2cppMetadata => {
                     win.default_size(WinTier::Lg.size(&d)).show(ctx, |ui| {
                         crate::tool_panes::ui_il2cpp_metadata(
@@ -324,7 +324,7 @@ impl GhidrustApp {
 
     // ── Graphs & maps ────────────────────────────────────
 
-    /// `` — CFG vertex/edge layout for the current function.
+    /// `` - CFG vertex/edge layout for the current function.
     fn ui_function_graph_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
         catalog_heading(
             ui,
@@ -418,7 +418,7 @@ impl GhidrustApp {
         }
     }
 
-    /// `` — level-based directed graph.
+    /// `` - level-based directed graph.
     fn ui_function_call_graph_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
         catalog_heading(
             ui,
@@ -444,7 +444,7 @@ impl GhidrustApp {
             })
             .or(prog.entry)
         else {
-            ui.weak("No entry point — click a function in Symbol Tree to root the call graph.");
+            ui.weak("No entry point - click a function in Symbol Tree to root the call graph.");
             return;
         };
 
@@ -484,7 +484,7 @@ impl GhidrustApp {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "No call references recovered — run analyzers first.",
+                "No call references recovered - run analyzers first.",
                 egui::FontId::proportional(13.0),
                 muted,
             );
@@ -496,7 +496,7 @@ impl GhidrustApp {
         }
     }
 
-    /// `` — incoming callers / outgoing callees GTree pair.
+    /// `` - incoming callers / outgoing callees GTree pair.
     fn ui_function_call_trees_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
         catalog_heading(
             ui,
@@ -611,7 +611,7 @@ impl GhidrustApp {
         }
     }
 
-    /// `` header — Shannon-entropy strip across mapped blocks.
+    /// `` header - Shannon-entropy strip across mapped blocks.
     fn ui_entropy_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
         catalog_heading(
             ui,
@@ -657,7 +657,7 @@ impl GhidrustApp {
         }
     }
 
-    /// Register Manager — lattice + optional live debugger RegisterSet sync.
+    /// Register Manager - lattice + optional live debugger RegisterSet sync.
     fn ui_register_manager_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
         let fmt = self.program.as_ref().map(|p| p.format.clone());
         // Pull a fresh snapshot when attached in debug mode.
@@ -767,7 +767,7 @@ impl GhidrustApp {
             match self.load_binary(path) {
                 Ok(()) => {
                     self.focus_center_tab(DockTab::Listing);
-                    self.status = format!("{} — opened from Network Dig", self.status);
+                    self.status = format!("{} - opened from Network Dig", self.status);
                 }
                 Err(e) => {
                     self.network.clear_pending_decompile();

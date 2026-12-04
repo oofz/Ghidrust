@@ -1,4 +1,4 @@
-//! Ghidrust Net Rule (GNR) dialect — Suricata/ET-shaped parse, compile, ET Open install.
+//! Ghidrust Net Rule (GNR) dialect - Suricata/ET-shaped parse, compile, ET Open install.
 
 mod addr;
 mod install;

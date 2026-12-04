@@ -62,7 +62,7 @@ impl DEBUG_EVENT {
         // After EXCEPTION_RECORD (4+4+8+8+4+15*8 = 152?); on x64 EXCEPTION_RECORD is:
         // code4 flags4 record8 address8 number4 pad4 info[15]8 = 152, then first_chance at 152
         // Actually MSVC: NumberParameters DWORD + pad to 8 + ExceptionInformation[15]
-        // 4+4+8+8+4+4+15*8 = 160 for record alone — keep first_chance at offset of EXCEPTION_DEBUG_INFO after record.
+        // 4+4+8+8+4+4+15*8 = 160 for record alone - keep first_chance at offset of EXCEPTION_DEBUG_INFO after record.
         // Safer: EXCEPTION_DEBUG_INFO is { EXCEPTION_RECORD; DWORD first_chance }
         // EXCEPTION_RECORD size on x64 = 152 (0x98). first_chance at 152.
         if self.u_bytes.len() >= 156 {
@@ -79,7 +79,7 @@ impl DEBUG_EVENT {
     }
 }
 
-/// x64 CONTEXT (subset — layout matches Windows).
+/// x64 CONTEXT (subset - layout matches Windows).
 #[repr(C, align(16))]
 struct CONTEXT {
     p1_home: u64,
@@ -120,7 +120,7 @@ struct CONTEXT {
     r14: u64,
     r15: u64,
     rip: u64,
-    // FltSave + vector registers omitted — we only use integer/control
+    // FltSave + vector registers omitted - we only use integer/control
     _rest: [u8; 0x4D0 - 0xF8],
 }
 
@@ -656,7 +656,7 @@ fn pump_loop(
                             fault_va: Some(addr),
                         });
                     } else {
-                        // Unrelated BP — pass along.
+                        // Unrelated BP - pass along.
                         cont_status = DBG_CONTINUE;
                     }
                 } else if code == EXCEPTION_SINGLE_STEP {

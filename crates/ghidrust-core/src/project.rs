@@ -380,7 +380,7 @@ impl Project {
         fs::create_dir_all(self.root.join("exports")).map_err(|e| Error::Io(e.to_string()))?;
         let mut listing_txt = String::new();
         listing_txt.push_str(&format!(
-            "# Ghidrust listing — {} ({})\n# entry={:?} base={:#x}\n\n",
+            "# Ghidrust listing - {} ({})\n# entry={:?} base={:#x}\n\n",
             saved.program_name, saved.format, saved.entry, saved.image_base
         ));
         for insn in &saved.listing {
@@ -390,7 +390,7 @@ impl Project {
         fs::write(self.listing_export_path(id), listing_txt)
             .map_err(|e| Error::Io(e.to_string()))?;
 
-        // Compact JSON export for tools (not pretty — pretty 214MB kills UI load)
+        // Compact JSON export for tools (not pretty - pretty 214MB kills UI load)
         // Skip if enormous (>8MB bin) to avoid multi-minute freezes on game-sized RTTI.
         if bin.len() < 8 * 1024 * 1024 {
             let export = serde_json::to_string(saved)

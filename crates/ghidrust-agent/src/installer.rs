@@ -4,7 +4,7 @@
 //! the exact command the user needs to run so the GUI can spawn a terminal (or
 //! run it internally with user consent) that installs Grok Build via xAI's
 //! official installer. After install, we also make sure the project has the
-//! integration files (`.grok/mcp.json`, `.grok/skills/ghidrust/SKILL.md`) —
+//! integration files (`.grok/mcp.json`, `.grok/skills/ghidrust/SKILL.md`) -
 //! that step is the responsibility of [`crate::tool_bridge`], not this module.
 //!
 //! References:
@@ -71,7 +71,7 @@ pub fn install_command_for_platform() -> Option<InstallCommand> {
 
 /// Resolve the `grok` binary path from `PATH` (and common install locations).
 ///
-/// Returns `None` if the binary isn't found — the GUI should render the
+/// Returns `None` if the binary isn't found - the GUI should render the
 /// `Install Grok Build…` prompt in that case.
 pub fn grok_binary_path() -> Option<PathBuf> {
     // 1. Walk $PATH for `grok` / `grok.exe`.
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn install_command_available_on_supported_platforms() {
         // On any platform this crate can be compiled on, we ship an install
-        // command. This is a canary — if a new platform is added, add a case.
+        // command. This is a canary - if a new platform is added, add a case.
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         assert!(install_command_for_platform().is_some());
     }

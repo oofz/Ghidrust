@@ -1,6 +1,6 @@
 //! Google Material Design / Material 3 icon SVGs (24×24 viewBox), painted with egui.
 //! Source paths: https://github.com/google/material-design-icons (Apache-2.0).
-//! No emoji. No extra icon crates — paths are inlined and stroked/filled via Painter.
+//! No emoji. No extra icon crates - paths are inlined and stroked/filled via Painter.
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use ghidrust_core::FibScale;
@@ -95,7 +95,7 @@ fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Color32)
             let c = map(12.0, 12.0);
             let r = (s / VB) * 9.0;
             painter.circle_filled(c, r, color);
-            // check: (9,12) -> (11,14) -> (16,9)  — white on colored circle
+            // check: (9,12) -> (11,14) -> (16,9)  - white on colored circle
             let ink = if color.r() as u16 + color.g() as u16 + color.b() as u16 > 400 {
                 Color32::from_rgb(0x1C, 0x1B, 0x1F)
             } else {

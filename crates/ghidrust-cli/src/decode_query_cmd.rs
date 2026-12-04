@@ -1,4 +1,4 @@
-//! `decode-query` CLI command — engine introspection.
+//! `decode-query` CLI command - engine introspection.
 
 use crate::decode_opts::{parse_arch, parse_hex_bytes, parse_mode_value, parse_u64};
 use crate::decode_support_cmd::apply_detail_from_json;

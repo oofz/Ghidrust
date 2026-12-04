@@ -1,4 +1,4 @@
-// SIMT analyzer kernels — one work item per byte offset, atomic hit append.
+// SIMT analyzer kernels - one work item per byte offset, atomic hit append.
 // Distinct algorithms per strategy (not a single printable kernel rebranded).
 
 struct Params {

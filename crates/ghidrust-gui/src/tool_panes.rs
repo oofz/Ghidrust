@@ -1,8 +1,8 @@
-//! Agent Friction Closure §13 — tool panes backed by real `ghidrust-core` /
+//! Agent Friction Closure §13 - tool panes backed by real `ghidrust-core` /
 //! `ghidrust-il2cpp` APIs (no empty stubs where a backend already exists).
 //!
 //! Each pane owns its own session state (path inputs, last result, filter)
-//! so it works standalone — a project/program does not have to be open,
+//! so it works standalone - a project/program does not have to be open,
 //! though IL2CPP Methods / ICalls prefer the currently-loaded `Program`
 //! when the user hasn't pointed at a separate binary.
 //!
@@ -263,7 +263,7 @@ pub fn ui_il2cpp_methods(
         match program {
             Some(p) => ui.small(format!("Binary: {} (loaded)", p.name)),
             None => ui.small(
-                RichText::new("No program loaded — open a binary first or untick this box.")
+                RichText::new("No program loaded - open a binary first or untick this box.")
                     .color(muted),
             ),
         };
@@ -333,7 +333,7 @@ pub fn ui_il2cpp_methods(
             owned_binary.as_ref()
         };
         let Some(prog_ref) = prog_ref else {
-            s.error = Some("no program available — load a binary first".into());
+            s.error = Some("no program available - load a binary first".into());
             return;
         };
         match correlate(prog_ref, &meta) {
@@ -681,7 +681,7 @@ pub fn ui_il2cpp_touch_map(
                     let r = &report.rows[i];
                     let va =
                         r.va.map(|v| format!("{v:#x}"))
-                            .unwrap_or_else(|| "—".into());
+                            .unwrap_or_else(|| "-".into());
                     ui.monospace(format!(
                         "{:?}  conf={:?}  va={va}  {}  {}",
                         r.kind,
@@ -791,7 +791,7 @@ pub fn ui_il2cpp_stubs(
             } else {
                 owned.as_ref()
             }) else {
-                s.error = Some("no program available — load a binary first".into());
+                s.error = Some("no program available - load a binary first".into());
                 return;
             };
             let mut stubs = find_resolve_stubs(prog_ref, s.max_scan);
@@ -826,7 +826,7 @@ pub fn ui_il2cpp_stubs(
                         st.icall_name.as_deref().unwrap_or("(unnamed)"),
                         st.slot_va
                             .map(|v| format!("{v:#x}"))
-                            .unwrap_or_else(|| "—".into())
+                            .unwrap_or_else(|| "-".into())
                     ));
                 }
             });
@@ -1059,9 +1059,9 @@ pub fn ui_install_inventory(ui: &mut Ui, s: &mut InstallInventoryState, muted: C
                         for e in &rows {
                             ui.label(&e.path);
                             ui.monospace(format!("{}", e.size));
-                            ui.label(e.version.product_name.as_deref().unwrap_or("—"));
-                            ui.label(e.version.file_version.as_deref().unwrap_or("—"));
-                            ui.label(e.version.company_name.as_deref().unwrap_or("—"));
+                            ui.label(e.version.product_name.as_deref().unwrap_or("-"));
+                            ui.label(e.version.file_version.as_deref().unwrap_or("-"));
+                            ui.label(e.version.company_name.as_deref().unwrap_or("-"));
                             ui.end_row();
                         }
                     });
@@ -1293,7 +1293,7 @@ pub fn ui_analysis_artifacts(ui: &mut Ui, s: &mut AnalysisArtifactsState, muted:
     }
     if s.artifacts.is_empty() {
         show_well(ui, |ui| {
-            ui.weak("No spilled artifacts yet — large MCP/CLI results spill here.");
+            ui.weak("No spilled artifacts yet - large MCP/CLI results spill here.");
         });
         return;
     }
@@ -1536,7 +1536,7 @@ pub fn ui_gpu_decompile_dialog_result(ui: &mut Ui, s: &GpuDecompileDialogState, 
                 r.requested_addr,
                 r.resolved_entry
                     .map(|e| format!("{e:#x}"))
-                    .unwrap_or_else(|| "—".into()),
+                    .unwrap_or_else(|| "-".into()),
                 r.ambiguous,
             ));
             if let Some(reason) = &r.reason {

@@ -1,4 +1,4 @@
-//! Tool bridge — wires the local `ghidrust mcp` server into Grok Build so the
+//! Tool bridge - wires the local `ghidrust mcp` server into Grok Build so the
 //! agent can call every shipped Ghidrust tool.
 //!
 //! On session start we:
@@ -51,11 +51,11 @@ pub fn write_project_mcp_config(project_root: &Path, ghidrust_bin: &Path) -> io:
     let contents = serde_json::to_string_pretty(&payload)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
 
-    // Root `.mcp.json` — what `grok mcp doctor` lists as a config source.
+    // Root `.mcp.json` - what `grok mcp doctor` lists as a config source.
     let root_mcp = project_root.join(".mcp.json");
     write_if_changed(&root_mcp, &contents)?;
 
-    // `.grok/mcp.json` — kept for older notes / tooling.
+    // `.grok/mcp.json` - kept for older notes / tooling.
     let grok_mcp = grok_dir.join("mcp.json");
     write_if_changed(&grok_mcp, &contents)?;
 
@@ -230,7 +230,7 @@ pub fn write_project_skill_embedded(project_root: &Path) -> io::Result<PathBuf> 
 
 /// Ensure the project skill file exists: prefer optional disk source, else embed.
 ///
-/// This is the Agent Context Bundle skill half — safe to call on project open
+/// This is the Agent Context Bundle skill half - safe to call on project open
 /// (before Start) so the Grok checklist is green without a silent skip.
 pub fn ensure_project_skill(
     project_root: &Path,
@@ -285,7 +285,7 @@ pub fn start_checklist(project_root: &Path) -> Vec<StartChecklistItem> {
             mcp_root.display().to_string()
         } else {
             format!(
-                "missing — looked for {} (written on Start when ghidrust CLI is resolvable)",
+                "missing - looked for {} (written on Start when ghidrust CLI is resolvable)",
                 mcp_root.display()
             )
         },
@@ -298,7 +298,7 @@ pub fn start_checklist(project_root: &Path) -> Vec<StartChecklistItem> {
             mcp_grok.display().to_string()
         } else {
             format!(
-                "missing — looked for {} (written on Start with MCP config)",
+                "missing - looked for {} (written on Start with MCP config)",
                 mcp_grok.display()
             )
         },
@@ -322,7 +322,7 @@ pub fn start_checklist(project_root: &Path) -> Vec<StartChecklistItem> {
         (
             false,
             format!(
-                "missing — looked for {} (auto-written from embedded skill on project open / Start)",
+                "missing - looked for {} (auto-written from embedded skill on project open / Start)",
                 skill.display()
             ),
         )
@@ -343,11 +343,11 @@ pub fn start_checklist(project_root: &Path) -> Vec<StartChecklistItem> {
             )
         } else if skill_ok {
             format!(
-                "missing sidecar {} (skill body present — re-open project or Start to refresh)",
+                "missing sidecar {} (skill body present - re-open project or Start to refresh)",
                 hash_path.display()
             )
         } else {
-            format!("missing — looked for {}", hash_path.display())
+            format!("missing - looked for {}", hash_path.display())
         },
     });
     let agents = project_root.join("AGENTS.md");
@@ -358,7 +358,7 @@ pub fn start_checklist(project_root: &Path) -> Vec<StartChecklistItem> {
             agents.display().to_string()
         } else {
             format!(
-                "missing — looked for {} (written on Start)",
+                "missing - looked for {} (written on Start)",
                 agents.display()
             )
         },
@@ -371,7 +371,7 @@ pub fn start_checklist(project_root: &Path) -> Vec<StartChecklistItem> {
             context.display().to_string()
         } else {
             format!(
-                "missing — looked for {} (written on Start)",
+                "missing - looked for {} (written on Start)",
                 context.display()
             )
         },

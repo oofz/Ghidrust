@@ -417,7 +417,7 @@ fn format_operand(op: &SsaOperand) -> String {
 /// inputs are both constants into a `Copy` from a fresh
 /// [`SsaOperand::Const`] with the folded value. Only wraps arithmetic that
 /// has a well-defined 64-bit two's-complement semantic (add/sub/xor/and/or,
-/// small shifts, negate, not, equality) — anything that would require
+/// small shifts, negate, not, equality) - anything that would require
 /// full-width overflow reasoning (mul, sdiv) is left alone.
 ///
 /// Returns the total number of ops rewritten.
@@ -550,7 +550,7 @@ pub fn const_fold(func: &mut SsaFunction) -> usize {
 /// whose opcode has no side effect. Phis with unused outputs are also
 /// dropped. Ops that touch memory / control flow (`Load`, `Store`, `Call`,
 /// `Push`, `Pop`, `Return`, branch family, `Trap`, `Nop`, `Unimplemented`)
-/// are always kept — DCE deliberately preserves any op that could observe
+/// are always kept - DCE deliberately preserves any op that could observe
 /// or perturb program state.
 ///
 /// Returns the number of ops (including phis) removed. May be called
@@ -565,7 +565,7 @@ pub fn dead_code_eliminate(func: &mut SsaFunction) -> usize {
         // x86-64 SysV / Windows the integer return register is rax (offset
         // 0); we also treat rdx (offset 2) as a potential high-half return
         // to be safe. This matches Decompiler's default liveness for
-        // integer functions — we don't yet track floating-point returns.
+        // integer functions - we don't yet track floating-point returns.
         for b in &func.blocks {
             for op in &b.ops {
                 if let Some(out) = op.output {

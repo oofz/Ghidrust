@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn no_loose_tolerance_helper() {
-        // Ponytail: equality is exact seeds_equal only — no 4096× fudge API.
+        // Ponytail: equality is exact seeds_equal only - no 4096× fudge API.
         assert!(seeds_equal(&[1, 2, 3], 3, &[3, 1, 2]));
         assert!(!seeds_equal(&[1], 2, &[1, 2]));
     }

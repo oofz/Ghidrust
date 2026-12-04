@@ -1,11 +1,11 @@
-//! **Ghidra head-to-head oracle harness** — scripted comparison between the
+//! **Ghidra head-to-head oracle harness** - scripted comparison between the
 //! shipped Ghidrust decompiler and a locally-installed Ghidra headless run
 //! (`analyzeHeadless`).
 //!
 //! Design goals (per `decompiler quality goals`):
 //!
 //! * **Never fabricate Ghidra timings.** If a Ghidra installation isn't
-//!   supplied, the harness emits a "methodology only" report that says so —
+//!   supplied, the harness emits a "methodology only" report that says so -
 //!   no invented numbers.
 //! * **Same corpus, same machine.** The Ghidrust side of every row comes
 //!   from [`crate::bench_program`] so the comparison always uses the same
@@ -14,7 +14,7 @@
 //!   available (via the caller-supplied post-processing script or a `.c`
 //!   snippet from `ghidra_headless_decompile`), we compute a coarse
 //!   [`StructuralMatch`] score based on function name and block/edge
-//!   counts. This is intentionally weak — we're honest that full AST /
+//!   counts. This is intentionally weak - we're honest that full AST /
 //!   token equivalence is later work.
 //!
 //! Typical invocation:
@@ -95,7 +95,7 @@ pub struct GhidraOracleConfig {
 }
 
 /// Which Ghidrust emit stage to run for the head-to-head. Stage-1 is the
-/// only shape suitable for a *fair* Ghidra comparison — Stage-0 is
+/// only shape suitable for a *fair* Ghidra comparison - Stage-0 is
 /// mnemonic-scaffolding and Stage-0.5 is IR-informed but pre-SSA. The
 /// enum lives here so callers can select mode via the CLI/GUI without
 /// depending on the internal emit crate names.
@@ -167,7 +167,7 @@ pub struct StructuralMatch {
     /// Normalized token similarity between Ghidrust Stage-1 text and
     /// Ghidra `DecompInterface` output on the same entry. `1.0` = strong
     /// token overlap; `0.0` = disjoint. Missing (`None`) when either
-    /// side didn't produce text — this is the fair-metric replacement
+    /// side didn't produce text - this is the fair-metric replacement
     /// for the earlier `{`-count proxy.
     #[serde(default)]
     pub token_similarity: Option<f32>,
@@ -182,7 +182,7 @@ pub struct StructuralMatch {
 }
 
 /// Coarse match kind for a single-function comparison. We deliberately do
-/// **not** claim byte-identical or AST-equivalent output — the initial goal
+/// **not** claim byte-identical or AST-equivalent output - the initial goal
 /// is measurable divergence, not string-equal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MatchKind {
@@ -245,11 +245,11 @@ impl GhidraOracleReport {
         for r in &self.rows {
             let sim = match r.token_similarity {
                 Some(v) => format!("sim={:.2}", v),
-                None => "sim=—".to_string(),
+                None => "sim=-".to_string(),
             };
             let ghidra_wall = match r.ghidra_wall_us {
                 Some(us) => format!("ghidra={:.3}ms", us as f64 / 1000.0),
-                None => "ghidra=—".to_string(),
+                None => "ghidra=-".to_string(),
             };
             s.push_str(&format!(
                 "  {:016x}  {:>28}  ghidrust=leaves{}/i{}  ghidra≈b{}  {:?}  {}  s1={:.3}ms {}  {}\n",
@@ -406,7 +406,7 @@ pub fn token_similarity(a: &str, b: &str) -> f32 {
 ///    comparison stage; Stage-0/0.5 stay available for regression only.
 /// 3. **Token/AST similarity metric.** Rows report normalized-token
 ///    Jaccard between Ghidrust and Ghidra output (see
-///    [`token_similarity`]) — not brace-count.
+///    [`token_similarity`]) - not brace-count.
 /// 4. **Timings on shared entries only.** `ghidra_total_us` sums
 ///    only entries that appear in the Ghidrust row set.
 /// 5. **Nothing is fabricated.** When Ghidra output is missing the row
@@ -453,7 +453,7 @@ pub fn compare(prog: &Program, cfg: &GhidraOracleConfig) -> GhidraOracleReport {
             .take(max_functions)
             .collect();
         if inter.is_empty() {
-            // No overlap — fall back to the Ghidrust list but mark rows as
+            // No overlap - fall back to the Ghidrust list but mark rows as
             // "no ghidra match" so nobody misreads the report.
             inter = ghidrust_entries
                 .iter()
@@ -572,7 +572,7 @@ pub fn compare(prog: &Program, cfg: &GhidraOracleConfig) -> GhidraOracleReport {
                 ghidra_blocks_estimated: 0,
                 ghidrust_insns: f.insn_count,
                 match_kind: MatchKind::MissingGhidra,
-                notes: format!("{note_head} — see docs/GHIDRA_HEADTOHEAD.md § Runbook"),
+                notes: format!("{note_head} - see docs/GHIDRA_HEADTOHEAD.md § Runbook"),
                 token_similarity: None,
                 ghidrust_stage1_us: f.stage1_us,
                 ghidra_wall_us: None,
@@ -592,7 +592,7 @@ pub fn compare(prog: &Program, cfg: &GhidraOracleConfig) -> GhidraOracleReport {
                 ghidra_blocks_estimated: 0,
                 ghidrust_insns: f.insn_count,
                 match_kind: MatchKind::MissingGhidra,
-                notes: "no ghidra_install_dir supplied — methodology-only run".into(),
+                notes: "no ghidra_install_dir supplied - methodology-only run".into(),
                 token_similarity: None,
                 ghidrust_stage1_us: f.stage1_us,
                 ghidra_wall_us: None,
@@ -637,7 +637,7 @@ fn stage05_block_estimate(f: &crate::FunctionBench) -> usize {
     // We don't currently persist block counts through the bench summary, so
     // approximate: each 8 instructions → 1 block (very rough). Callers who
     // want precise Ghidrust block counts should hydrate directly from
-    // `decompile_instructions` — this estimate is only used to fill the
+    // `decompile_instructions` - this estimate is only used to fill the
     // "matches ± blocks" ledger.
     (f.insn_count / 8).max(1)
 }
@@ -871,7 +871,7 @@ pub fn spawn_ghidra_headless(
     if let Some(cap) = cfg.ghidra_fn_cap {
         // Second post-script arg is an optional function cap. Any positive
         // integer here makes Ghidra stop after decompiling that many
-        // functions instead of every function in the binary — essential
+        // functions instead of every function in the binary - essential
         // for keeping large-image spawns under the wall-clock timeout.
         cmd.arg(cap.to_string());
     }
@@ -891,7 +891,7 @@ pub fn spawn_ghidra_headless(
     }
 
     if !out_json.is_file() {
-        // Keep the scratch dir around for post-mortem — Ghidra headless may
+        // Keep the scratch dir around for post-mortem - Ghidra headless may
         // have written the capture at an unexpected path, or the post-script
         // may have thrown. Surface a stderr tail so callers don't have to
         // fish through logs.
@@ -984,7 +984,7 @@ pub fn methodology_text() -> &'static str {
 6. Optional: rerun `ghidrust decompile-bench <binary> --json` on the same host\n\
    to capture Stage-0 / Stage-0.5 timings.\n\
 \n\
-No timings are invented by Ghidrust when Ghidra output is missing — the\n\
+No timings are invented by Ghidrust when Ghidra output is missing - the\n\
 report explicitly marks unavailable rows so downstream analyses cannot\n\
 mistake methodology for measurement."
 }
@@ -1210,7 +1210,7 @@ mod tests {
     fn shared_entry_list_intersects_analyzer_and_capture() {
         // The tiny fixture requires the Function Start analyzer to populate
         // `prog.analysis.functions`. Without that pass the analyzer list
-        // is empty and the intersection is empty by construction — an
+        // is empty and the intersection is empty by construction - an
         // honest outcome for the fair-comparison metric.
         use ghidrust_core::run_analyzers;
         let mut prog = load_path(fixture_path("tiny_x64.pe")).unwrap();

@@ -146,7 +146,7 @@ impl GhidrustApp {
                                 if recents.is_empty() {
                                     ui.add_space(FibScale::MD);
                                     ui.label(crate::theme::body_medium(
-                                        "No recent projects — open or create one below.",
+                                        "No recent projects - open or create one below.",
                                         ink.muted,
                                     ));
                                     ui.add_space(FibScale::MD);
@@ -264,7 +264,7 @@ impl GhidrustApp {
                     if ui.link("Continue without a project").clicked() {
                         self.show_startup_picker = false;
                         self.status =
-                            "No project — File → Open / Load binary, or File → Open Project"
+                            "No project - File → Open / Load binary, or File → Open Project"
                                 .into();
                     }
                     ui.add_space(FibScale::XS);

@@ -1,4 +1,4 @@
-//! Aggressive Instruction Finder — recover code only in real gaps (no fabrication).
+//! Aggressive Instruction Finder - recover code only in real gaps (no fabrication).
 
 use super::AnalyzerOutput;
 use crate::disasm::decode_one;

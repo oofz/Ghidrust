@@ -552,7 +552,7 @@ fn open_layouts(app: &mut GhidrustApp) {
 fn about(app: &mut GhidrustApp) {
     let net = crate::network::network_info();
     app.status = format!(
-        "Ghidrust {} — CodeBrowser shell; Ghidnet wave={} native={} capture={} caps=[{}] · {}",
+        "Ghidrust {} - CodeBrowser shell; Ghidnet wave={} native={} capture={} caps=[{}] · {}",
         env!("CARGO_PKG_VERSION"),
         net.wave,
         net.native,
@@ -581,7 +581,7 @@ fn open_bookmark(app: &mut GhidrustApp) {
         app.bookmark_dialog_description = format!("bookmark @ {va:#x}");
         app.show_bookmark_dialog = true;
     } else {
-        app.status = "No cursor VA — click a Listing line first".into();
+        app.status = "No cursor VA - click a Listing line first".into();
         app.log(app.status.clone());
     }
 }
@@ -888,7 +888,7 @@ fn grok_rescan(app: &mut GhidrustApp) {
     app.grok_pane.refresh_grok_binary();
     let msg = match &app.grok_pane.grok_bin {
         Some(p) => format!("Found grok at {}", p.display()),
-        None => "grok not found on PATH — install first".into(),
+        None => "grok not found on PATH - install first".into(),
     };
     app.log(msg);
 }

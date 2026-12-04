@@ -428,7 +428,7 @@ pub fn ui_crypto_constants(
     ui.separator();
     if hits.is_empty() {
         inset_frame(ui, d).show(ui, |ui| {
-            ui.weak("No hits — run Find Crypt analyzer.");
+            ui.weak("No hits - run Find Crypt analyzer.");
         });
         return;
     }
@@ -491,7 +491,7 @@ pub fn ui_recovered_strings(
     ui.separator();
     if hits.is_empty() {
         inset_frame(ui, d).show(ui, |ui| {
-            ui.weak("No hits — run Obfuscated Strings analyzer.");
+            ui.weak("No hits - run Obfuscated Strings analyzer.");
         });
         return;
     }
@@ -570,7 +570,7 @@ pub fn ui_crypto_capabilities(
     ui.separator();
     if hits.is_empty() {
         inset_frame(ui, d).show(ui, |ui| {
-            ui.weak("No hits — run Crypto Capabilities analyzer.");
+            ui.weak("No hits - run Crypto Capabilities analyzer.");
         });
         return;
     }

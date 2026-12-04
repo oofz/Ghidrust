@@ -135,7 +135,7 @@ pub struct AnalysisRunReport {
     pub results: Vec<AnalyzerOutput>,
 }
 
-/// Catalog of all registered analyzers — all Phase-2 names are Implemented.
+/// Catalog of all registered analyzers - all Phase-2 names are Implemented.
 pub fn analyzer_catalog() -> Vec<AnalyzerInfo> {
     ANALYZER_NAMES
         .iter()

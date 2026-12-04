@@ -1,7 +1,7 @@
 //! Hand-rolled C header parser (Ghidra Parse C Source analog).
 //!
 //! Reference grammar (not linked): Clang `ParseDecl` / Ghidra `CParser` /
-//! pycparser c_parser — structs, typedefs, enums, function prototypes.
+//! pycparser c_parser - structs, typedefs, enums, function prototypes.
 //! No clang/libclang/tree-sitter runtime.
 
 use serde::{Deserialize, Serialize};
@@ -251,7 +251,7 @@ impl Parser {
             let mut st = self.parse_struct()?.ok_or_else(|| ParseError {
                 message: "typedef struct".into(),
             })?;
-            // `typedef struct Foo { } Foo_t;` — last ident before `;` already eaten
+            // `typedef struct Foo { } Foo_t;` - last ident before `;` already eaten
             // After struct parse we already consumed `;`. Name stays struct name.
             if let Some(alias) = self.peek().filter(|t| is_ident(t)).map(|s| s.to_string()) {
                 self.bump();

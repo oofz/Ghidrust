@@ -1,6 +1,6 @@
 //! Best-effort PE base-reloc / ELF RELA parse from `Program::file_bytes`.
 //!
-//! Honest empty results on parse failure — never fabricate entries.
+//! Honest empty results on parse failure - never fabricate entries.
 
 use ghidrust_core::Program;
 
@@ -79,7 +79,7 @@ fn parse_pe_base_relocs(data: &[u8], image_base: u64) -> Vec<RelocationRow> {
             let typ = (raw >> 12) as u8;
             let ofs = (raw & 0x0fff) as u64;
             if typ == 0 {
-                // IMAGE_REL_BASED_ABSOLUTE — padding
+                // IMAGE_REL_BASED_ABSOLUTE - padding
                 continue;
             }
             let va = image_base.wrapping_add(block_rva).wrapping_add(ofs);

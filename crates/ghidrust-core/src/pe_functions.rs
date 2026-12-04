@@ -139,7 +139,7 @@ pub fn parse_export_code_vas(prog: &Program) -> Vec<(u64, String)> {
         if func_rva == 0 {
             continue;
         }
-        // Forwarded exports live inside the export directory span — skip.
+        // Forwarded exports live inside the export directory span - skip.
         if func_rva >= exp_rva as u64 && func_rva < exp_rva as u64 + exp_size as u64 {
             continue;
         }
@@ -230,7 +230,7 @@ pub fn grow_function(prog: &Program, entry: u64, hard_end: Option<u64>) -> u64 {
             break;
         };
         if bytes.len() >= 2 && bytes[0] == 0xCC && bytes[1] == 0xCC {
-            // int3 padding run — function ends before the pad.
+            // int3 padding run - function ends before the pad.
             break;
         }
         match decode_one(&bytes, va) {
@@ -528,7 +528,7 @@ mod tests {
         let rts = parse_runtime_functions(&prog);
         assert_eq!(rts.len(), 1);
         assert!(rts[0].chained);
-        // Still only the .pdata row — not the embedded zero-begin node.
+        // Still only the .pdata row - not the embedded zero-begin node.
         assert_eq!(rts[0].begin_rva, 0x1000);
     }
 

@@ -1,4 +1,4 @@
-//! **Ghidrust structuring** — turn a [`Cfg`] + [`SsaFunction`] into a tree
+//! **Ghidrust structuring** - turn a [`Cfg`] + [`SsaFunction`] into a tree
 //! of high-level [`Region`]s (`Seq`, `IfThen`, `IfThenElse`, `While`,
 //! `DoWhile`, `Loop`, `Return`) suitable for structured C emission.
 //!
@@ -8,21 +8,21 @@
 //!
 //! # Algorithm outline
 //!
-//! 1. **Reducibility & dominators** — reuse the CFG dominator array to walk
+//! 1. **Reducibility & dominators** - reuse the CFG dominator array to walk
 //!    the graph in reverse post-order and compute immediate post-dominators.
-//! 2. **Natural loops** — for each back-edge `u → v` (where `v` dominates
+//! 2. **Natural loops** - for each back-edge `u → v` (where `v` dominates
 //!    `u`), the loop body is the set reachable backwards from `u` without
 //!    passing through `v`. Loops that have their `CBranch` at the header
 //!    become `While { header, body }`; loops whose exit sits at the latch
 //!    become `DoWhile`.
-//! 3. **If regions** — for a header block ending in `CBranch` with two
+//! 3. **If regions** - for a header block ending in `CBranch` with two
 //!    successors that both reach a common immediate post-dominator without
 //!    forming a loop, emit `IfThen` (one arm empty) or `IfThenElse`.
-//! 4. **Sequence** — everything else falls through as a `Seq` node linking
+//! 4. **Sequence** - everything else falls through as a `Seq` node linking
 //!    the region for the current block to the region for its (single)
 //!    successor.
 //!
-//! Regions that don't fit these patterns fall through to a `Goto` node —
+//! Regions that don't fit these patterns fall through to a `Goto` node -
 //! matching Stage-0 fallback semantics.
 //!
 //! ## Switch structuring (`switch-recovery` roadmap todo)
@@ -41,7 +41,7 @@
 //! A post-pass [`flatten_short_circuit`] scans the built region tree for
 //! nested `if` chains that collapse into `if (A && B)` / `if (A || B)`
 //! predicates and rewrites them so Stage-1 emit can render a single
-//! compound condition. The scan is deliberately conservative — anything
+//! compound condition. The scan is deliberately conservative - anything
 //! ambiguous is left alone so we never fabricate a wrong condition.
 
 use ghidrust_ir::{AddrSpace, OpCode};
@@ -66,7 +66,7 @@ pub struct StructureHints {
 pub struct SwitchHint {
     /// Address of the branching instruction (source addr of the `BranchInd`).
     pub jump_va: u64,
-    /// `(case_index, target_va)` — order matches the address table.
+    /// `(case_index, target_va)` - order matches the address table.
     pub cases: Vec<(i64, u64)>,
 }
 
@@ -86,47 +86,47 @@ impl StructureHints {
 /// nest regions for the C-like control-flow constructs Stage-1 emits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Region {
-    /// A single [`SsaBlock`] — emit its ops in order.
+    /// A single [`SsaBlock`] - emit its ops in order.
     Block(u32),
     /// Two-or-more region children evaluated in order (linear fallthrough).
     Seq(Vec<Region>),
-    /// `if (cond) { then }` — one-armed conditional.
+    /// `if (cond) { then }` - one-armed conditional.
     IfThen {
         header: u32,
         then_branch: Box<Region>,
     },
-    /// `if (cond) { then } else { else }` — two-armed conditional.
+    /// `if (cond) { then } else { else }` - two-armed conditional.
     IfThenElse {
         header: u32,
         then_branch: Box<Region>,
         else_branch: Box<Region>,
     },
-    /// `while (cond) { body }` — CBranch is at the loop header.
+    /// `while (cond) { body }` - CBranch is at the loop header.
     While { header: u32, body: Box<Region> },
-    /// `do { body } while (cond)` — CBranch is at the latch.
+    /// `do { body } while (cond)` - CBranch is at the latch.
     DoWhile {
         header: u32,
         body: Box<Region>,
         latch: u32,
     },
-    /// `for (;;) { body }` — infinite loop with no explicit exit.
+    /// `for (;;) { body }` - infinite loop with no explicit exit.
     Loop { header: u32, body: Box<Region> },
-    /// `return;` — a block whose terminator is [`OpCode::Return`].
+    /// `return;` - a block whose terminator is [`OpCode::Return`].
     Return(u32),
-    /// `break;` — an edge from inside a natural loop to the loop's
+    /// `break;` - an edge from inside a natural loop to the loop's
     /// canonical exit block. Emitted by the structurer when the target of
     /// what would otherwise be a `Goto(exit)` is exactly the enclosing
     /// loop's exit successor. Falls back to `Goto` when the exit set is
     /// ambiguous.
     Break,
-    /// `continue;` — an edge from inside a natural loop back to the loop
+    /// `continue;` - an edge from inside a natural loop back to the loop
     /// header that isn't the natural latch. Rendered by Stage-1 as a bare
     /// `continue;` inside the enclosing `while`/`for`/`do-while`.
     Continue,
-    /// `goto block_<id>;` — unstructured fallback for edges that don't fit
+    /// `goto block_<id>;` - unstructured fallback for edges that don't fit
     /// any pattern (irreducible graphs, unresolved indirect branches).
     Goto(u32),
-    /// `switch (var) { case K: … }` — recovered from a computed jump at the
+    /// `switch (var) { case K: … }` - recovered from a computed jump at the
     /// header whose targets are supplied via [`StructureHints::switches`].
     ///
     /// `header` is the SSA block ending in the `BranchInd`; each case
@@ -142,7 +142,7 @@ pub enum Region {
     ///
     /// Each `ShortCircuitClause` carries a header block whose CBranch is
     /// combined via `&&` / `||` with its neighbour. This is the output of
-    /// [`flatten_short_circuit`] — the base structurer never produces it
+    /// [`flatten_short_circuit`] - the base structurer never produces it
     /// directly.
     ShortCircuit {
         parts: Vec<ShortCircuitClause>,
@@ -185,7 +185,7 @@ pub enum ShortCircuitKind {
 }
 
 impl Region {
-    /// Structural leaf count — helpful for tests and diagnostics.
+    /// Structural leaf count - helpful for tests and diagnostics.
     pub fn block_count(&self) -> usize {
         match self {
             Region::Block(_) | Region::Return(_) | Region::Goto(_) => 1,
@@ -514,7 +514,7 @@ fn collect_switch_targets(
     if hints.switches.is_empty() {
         return out;
     }
-    // Enumerate every SSA block whose terminator is an indirect branch —
+    // Enumerate every SSA block whose terminator is an indirect branch -
     // those are the switch header candidates.
     let indirect_blocks: Vec<u32> = ssa
         .blocks
@@ -547,7 +547,7 @@ fn collect_switch_targets(
         // falls inside the block's address range (the analyzer recorded
         // the branching instruction). Fallback: exactly one indirect
         // terminator block whose successor set includes at least one of
-        // the recovered case blocks — Cifuentes-style heuristic used when
+        // the recovered case blocks - Cifuentes-style heuristic used when
         // the analyzer only records the jump *table* base.
         let case_targets: BTreeSet<u32> = cases.iter().map(|(_, t)| *t).collect();
         let matched = block_containing_addr(ssa, sw.jump_va)
@@ -645,7 +645,7 @@ impl<'a> StructCtx<'a> {
             if !visited.insert(b) {
                 // Already emitted somewhere else. Prefer break/continue
                 // over goto when the target matches the enclosing loop's
-                // exit or header — that keeps the printed structure
+                // exit or header - that keeps the printed structure
                 // gotoless for the common Cifuentes shapes.
                 seq.push(self.loop_terminator_for(b));
                 break;
@@ -732,7 +732,7 @@ impl<'a> StructCtx<'a> {
                         )))
                     }
                 } else {
-                    // No shared join — emit both branches with unbounded expansion.
+                    // No shared join - emit both branches with unbounded expansion.
                     Some(Box::new(self.build_region_from(else_id, None, visited)))
                 };
                 seq.push(match else_branch {
@@ -766,7 +766,7 @@ impl<'a> StructCtx<'a> {
                     }
                 }
                 _ => {
-                    // >2 successors (e.g. switch, indirect) — fall through
+                    // >2 successors (e.g. switch, indirect) - fall through
                     // to goto for the first, others are unreachable at this
                     // stage. Switch structuring is deferred.
                     seq.push(self.loop_terminator_for(succs[0]));
@@ -801,7 +801,7 @@ impl<'a> StructCtx<'a> {
     }
 
     /// A "trivial" return block has zero side-effecting ops before its
-    /// terminating `Return` — safe to duplicate inline in place of a
+    /// terminating `Return` - safe to duplicate inline in place of a
     /// `goto block_<id>;` that would otherwise re-target the same
     /// register-writing return. Intermediate Return ops (from post-ret
     /// dead-code that the leader analysis chose not to split off) are
@@ -927,7 +927,7 @@ impl<'a> StructCtx<'a> {
         }
     }
 
-    /// Compute the exit block for a natural loop — the first successor of a
+    /// Compute the exit block for a natural loop - the first successor of a
     /// body block that isn't in the loop body.
     fn loop_exit(&self, l: &NaturalLoop) -> Option<u32> {
         for &b in &l.body {
@@ -1034,7 +1034,7 @@ fn loop_body(cfg: &Cfg, header: u32, latch: u32) -> BTreeSet<u32> {
 /// iteration used for dominators, but on the reversed CFG. Sinks (return
 /// blocks) are seeded to a virtual "exit" node; here we pick the highest-
 /// id sink and treat it as the post-dominator root for simplicity. When
-/// multiple sinks exist the result may be conservative — sufficient for
+/// multiple sinks exist the result may be conservative - sufficient for
 /// Stage-1 if/else detection where over-approximation costs nothing (we
 /// just drop back to the plain-block sequential path).
 pub fn post_dominators(cfg: &Cfg) -> Vec<u32> {
@@ -1120,7 +1120,7 @@ fn intersect_pdom(pdom: &[u32], rpo_of: &[u32], mut b1: u32, mut b2: u32) -> u32
     // Cooper–Harvey–Kennedy `intersect` adapted for post-dominators. If
     // neither finger can advance and the two are still distinct (common in
     // multi-sink CFGs where the case bodies don't share a real join), we
-    // bail out with `u32::MAX` — callers treat that as "no post-dominator"
+    // bail out with `u32::MAX` - callers treat that as "no post-dominator"
     // rather than fabricating a bogus join.
     while b1 != b2 {
         let mut advanced = false;
@@ -1416,7 +1416,7 @@ fn flatten_and(header: u32, inner: Region, ssa: &SsaFunction) -> Region {
 fn flatten_or(header: u32, then_branch: Region, else_branch: Region, ssa: &SsaFunction) -> Region {
     let then_branch = flatten_short_circuit(then_branch, ssa);
     let else_branch = flatten_short_circuit(else_branch, ssa);
-    // Pattern: else arm is `if (B) same_then` — collapse to `A || B`.
+    // Pattern: else arm is `if (B) same_then` - collapse to `A || B`.
     if let Region::IfThen {
         header: else_h,
         then_branch: else_then,
@@ -1467,7 +1467,7 @@ pub fn loop_count(report: &StructureReport) -> usize {
     report.loops.len()
 }
 
-/// Count of `Region::Goto` leaves in the recovered structure tree — the
+/// Count of `Region::Goto` leaves in the recovered structure tree - the
 /// primary "unstructured escape" indicator. Break/Continue don't count
 /// (they're structured escapes). Combined with [`region_leaf_count`] this
 /// yields the `goto_rate` metric.
@@ -1497,7 +1497,7 @@ pub fn goto_count(region: &Region) -> usize {
     }
 }
 
-/// Count of every leaf statement in a region — used as the denominator
+/// Count of every leaf statement in a region - used as the denominator
 /// for the `goto_rate` metric. Every terminal region (Block, Return, Goto,
 /// Break, Continue) counts as one leaf.
 pub fn region_leaf_count(region: &Region) -> usize {

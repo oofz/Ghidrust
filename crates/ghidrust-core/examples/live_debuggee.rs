@@ -7,7 +7,7 @@ use std::hint::black_box;
 use std::thread;
 use std::time::Duration;
 
-/// Known marker — set a software BP here in tests.
+/// Known marker - set a software BP here in tests.
 #[inline(never)]
 #[no_mangle]
 pub extern "C" fn ghidrust_debug_marker() {

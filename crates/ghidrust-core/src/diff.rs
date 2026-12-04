@@ -1,6 +1,6 @@
 //! Program-vs-program diff (changed bytes + unmatched sections/functions).
 //!
-//! Reference: Ghidra Version Tracking / radiff2 block comparison — not a count-only dialog.
+//! Reference: Ghidra Version Tracking / radiff2 block comparison - not a count-only dialog.
 
 use crate::program::Program;
 use serde::{Deserialize, Serialize};

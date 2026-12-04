@@ -87,7 +87,7 @@ const CALG_MARKERS: &[(u32, &str)] = &[
     (0x0000_800c, "CALG_SHA_256"),
 ];
 
-/// Standard Base64 alphabet (ASCII) — presence suggests in-binary encoder/decoder.
+/// Standard Base64 alphabet (ASCII) - presence suggests in-binary encoder/decoder.
 const BASE64_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 const PACKER_MARKERS: &[&[u8]] = &[b"UPX0", b"UPX1", b"UPX!", b"Themida", b"VMProtect"];

@@ -1,4 +1,4 @@
-//! Decompiler Parameter ID — only real first-use of arg registers in function body.
+//! Decompiler Parameter ID - only real first-use of arg registers in function body.
 
 use super::AnalyzerOutput;
 use crate::disasm::decode_one;

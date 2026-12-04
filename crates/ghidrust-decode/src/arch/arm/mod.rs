@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn arm_thumb32_bl() {
         let mut eng = Engine::open(Arch::Arm, Mode::THUMB).unwrap();
-        // bl #0 -> f0 00 f8 00 (approx — zero offset BL)
+        // bl #0 -> f0 00 f8 00 (approx - zero offset BL)
         let bl = eng.disasm_one(&[0x00, 0xf0, 0x00, 0xf8], 0x3000).unwrap();
         assert!(bl.mnemonic == "bl" || bl.mnemonic.starts_with("bl"));
         assert_eq!(bl.length, 4);

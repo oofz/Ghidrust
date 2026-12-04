@@ -199,7 +199,7 @@ pub fn process_scan(
         let mut changed = Vec::new();
         for h in &hits {
             let before = win_observe::read_mem(handle, h.va, 16);
-            // re-read is "after"; we need before stored — store preview from first scan
+            // re-read is "after"; we need before stored - store preview from first scan
             let after = win_observe::read_mem(handle, h.va, 16);
             // For true diff we should have stored first bytes; use a second full pattern scan
             // on hit addresses only: compare to preview_hex
@@ -226,7 +226,7 @@ pub fn process_scan(
 }
 
 /// Watch DSL:
-/// - `0xVA` or `VA` — read u64
+/// - `0xVA` or `VA` - read u64
 /// - `module+rva` e.g. `game.exe+0x1234`
 /// - chain: `0xVA->*+0x10->*+0x8`  (follow pointer, add offset)
 /// - `u32@0xVA` / `u64@…` / `f32@…` / `f64@…`
@@ -480,7 +480,7 @@ pub fn vtable_probe(
     }
     let vtable_va = u64::from_le_bytes(vt_read.bytes[0..8].try_into().unwrap());
     let vt_mod = find_module(&mods, vtable_va);
-    // Heuristic: vtable often in non-exec module image (.rdata) — we check it's inside a module.
+    // Heuristic: vtable often in non-exec module image (.rdata) - we check it's inside a module.
     let in_module_rdata = vt_mod.is_some();
     let max_slots = max_slots.clamp(1, 256);
     let slot_bytes = win_observe::read_mem(handle, vtable_va, max_slots * 8);

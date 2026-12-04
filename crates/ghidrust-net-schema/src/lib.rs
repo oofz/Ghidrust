@@ -1,6 +1,6 @@
 //! Shared value objects for the native network investigation plane.
 //!
-//! No OS or analysis-engine dependencies — serde shapes only.
+//! No OS or analysis-engine dependencies - serde shapes only.
 
 use serde::{Deserialize, Serialize};
 

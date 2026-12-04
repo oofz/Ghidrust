@@ -105,7 +105,7 @@ fn split_by_target_class(prog: &Program, base: u64, entries: &[u64]) -> Vec<Addr
         &mut out,
     );
     if out.is_empty() && entries.len() >= 3 {
-        // Degenerate: all Other — keep as one Unknown table.
+        // Degenerate: all Other - keep as one Unknown table.
         out.push(AddressTableInfo {
             base,
             count: entries.len(),

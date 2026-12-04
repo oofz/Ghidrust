@@ -3,7 +3,7 @@ name = "ghidrust-structure"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Region structuring (if/else, loops, switch) over ghidrust-ssa CFG — hand-rolled, Ghidra Decomp inspired"
+description = "Region structuring (if/else, loops, switch) over ghidrust-ssa CFG - hand-rolled, Ghidra Decomp inspired"
 
 [dependencies]
 ghidrust-ir = { workspace = true }

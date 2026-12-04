@@ -74,7 +74,7 @@ fn opt(args: &[String], name: &str) -> Option<String> {
 
 fn print_net_help() {
     eprintln!(
-        "ghidrust net — Ghidnet (tool_surface>=8): attribute → detect → dig\n\
+        "ghidrust net - Ghidnet (tool_surface>=8): attribute → detect → dig\n\
          \n\
          Usage:\n\
            ghidrust net connections [--pid N] [--path SUB] [--proto tcp|udp] [--listening] [--max N] [--json]\n\

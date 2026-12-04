@@ -1,4 +1,4 @@
-//! Tray flyout labels — source of truth if toast actions expire.
+//! Tray flyout labels - source of truth if toast actions expire.
 
 pub const ALLOW_ONCE: &str = "Allow once";
 pub const ALWAYS_ALLOW: &str = "Always allow this program";

@@ -11,7 +11,7 @@ pub fn run(prog: &mut Program) -> Result<AnalyzerOutput> {
         .functions
         .iter()
         .map(|f| {
-            // Bound to function body only — never read past f.end
+            // Bound to function body only - never read past f.end
             let body_len = f.end.saturating_sub(f.entry) as usize;
             if body_len == 0 {
                 return (f.entry, Vec::new());
@@ -35,7 +35,7 @@ pub fn run(prog: &mut Program) -> Result<AnalyzerOutput> {
                     }
                 }
             }
-            // No frame_size=0x0 filler — empty means no frame evidence
+            // No frame_size=0x0 filler - empty means no frame evidence
             (f.entry, locals)
         })
         .collect();

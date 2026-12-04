@@ -1,7 +1,7 @@
 //! Platform PTY / ConPTY host for spawning `grok` inside the GUI.
 //!
 //! Windows: ConPTY (`CreatePseudoConsole`). Unix: `openpty` + fork/exec.
-//! No crates.io terminal stacks — only `windows-sys` / `libc` FFI.
+//! No crates.io terminal stacks - only `windows-sys` / `libc` FFI.
 
 use std::io;
 use std::path::Path;
@@ -140,7 +140,7 @@ impl PtyWriter {
     }
 }
 
-/// Readable half — owned by the background reader thread.
+/// Readable half - owned by the background reader thread.
 pub struct PtyReader {
     #[cfg(windows)]
     handle: windows_sys::Win32::Foundation::HANDLE,
@@ -257,7 +257,7 @@ mod windows {
             let mut hpcon: HPCON = 0;
             let hr = CreatePseudoConsole(size, input_read, output_write, 0, &mut hpcon);
             // Host keeps input_write (to child stdin) and output_read (from child stdout).
-            // Pseudo console owns input_read + output_write copies — close our extras.
+            // Pseudo console owns input_read + output_write copies - close our extras.
             close_handle(input_read);
             close_handle(output_write);
             if hr != 0 {

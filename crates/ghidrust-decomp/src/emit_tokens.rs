@@ -1,4 +1,4 @@
-//! R5 — Emit-time token / source-map for Stage-1 pseudo-C.
+//! R5 - Emit-time token / source-map for Stage-1 pseudo-C.
 //!
 //! Tokens are produced alongside the text so the GUI can navigate without
 //! brittle regex over the finished string.

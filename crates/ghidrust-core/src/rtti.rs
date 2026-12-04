@@ -4,6 +4,7 @@
 use crate::error::Result;
 use crate::program::Program;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RttiClass {
@@ -44,17 +45,21 @@ pub fn recover_rtti(prog: &Program) -> Result<RttiReport> {
 
     // 3) Itanium-style: _ZTS / _ZTV mangled fragments in rodata
     let itanium = scan_itanium_typeinfo_names(prog);
-    for (va, name) in itanium {
-        if report.classes.iter().any(|c| c.name == name) {
-            continue;
+    if !itanium.is_empty() {
+        let mut seen_names: HashSet<String> =
+            report.classes.iter().map(|c| c.name.clone()).collect();
+        for (va, name) in itanium {
+            if !seen_names.insert(name.clone()) {
+                continue;
+            }
+            report.classes.push(RttiClass {
+                name,
+                type_info_va: Some(va),
+                vtable_va: None,
+                col_va: None,
+                kind: "itanium_typeinfo_name".into(),
+            });
         }
-        report.classes.push(RttiClass {
-            name,
-            type_info_va: Some(va),
-            vtable_va: None,
-            col_va: None,
-            kind: "itanium_typeinfo_name".into(),
-        });
     }
 
     if report.classes.is_empty() {
@@ -117,9 +122,9 @@ pub fn demangle_msvc_simple(decorated: &str) -> String {
         .or_else(|| decorated.strip_prefix(".?AE"))
         .unwrap_or(decorated);
     let s = s.strip_suffix("@@").unwrap_or(s);
-    // Nested: may contain @ separators — keep last segment as leaf name if simple
+    // Nested: may contain @ separators; keep last segment as leaf name if simple
     if s.contains('@') {
-        // e.g. Foo@Bar@@ style — for MVP join with :: reverse
+        // e.g. Foo@Bar@@ style: for MVP join with :: reverse
         let parts: Vec<&str> = s.split('@').filter(|p| !p.is_empty()).collect();
         if parts.len() > 1 {
             return parts.iter().rev().cloned().collect::<Vec<_>>().join("::");
@@ -128,11 +133,32 @@ pub fn demangle_msvc_simple(decorated: &str) -> String {
     s.to_string()
 }
 
+/// Zero-allocation slice lookup into mapped `Program` blocks at `va`.
+fn slice_at_va(prog: &Program, va: u64, max_len: usize) -> Option<&[u8]> {
+    for b in &prog.blocks {
+        if va >= b.va && va < b.va.saturating_add(b.size) {
+            let off = (va - b.va) as usize;
+            if off >= b.bytes.len() {
+                return None;
+            }
+            let end = off.saturating_add(max_len).min(b.bytes.len());
+            return Some(&b.bytes[off..end]);
+        }
+    }
+    None
+}
+
 /// Walk for Complete Object Locators: signature 1 (x64) or 0 (x86), pTypeDescriptor points at name-4-ish.
+///
+/// Uses a two-pass O(binary_size) algorithm: pass 1 collects all valid COL records,
+/// pass 2 resolves all vtable pointers in a single linear scan instead of O(N_cols * binary_size).
 fn link_msvc_col(prog: &Program, report: &mut RttiReport) {
     let image_base = prog.image_base;
     // COL layout (x64):
     // u32 signature; u32 offset; u32 cdOffset; u32 pTypeDescriptor (RVA); u32 pClassDescriptor (RVA); u32 pSelf (RVA)
+    let mut found_cols: Vec<(u64, u64, String)> = Vec::new();
+    let mut col_set: HashSet<u64> = HashSet::new();
+
     for block in &prog.blocks {
         let b = &block.bytes;
         if b.len() < 24 {
@@ -155,60 +181,82 @@ fn link_msvc_col(prog: &Program, report: &mut RttiReport) {
             }
             let td_va = image_base.wrapping_add(p_td);
             // TypeDescriptor: vfptr (8) + spare (8) + name on x64
-            if let Some(name_bytes) = prog.read_va(td_va + 16, 64) {
+            if let Some(name_bytes) = slice_at_va(prog, td_va.wrapping_add(16), 64) {
                 if name_bytes.starts_with(b".?A") {
-                    if let Some(decorated) = read_cstr(&name_bytes, 0) {
+                    if let Some(decorated) = read_cstr(name_bytes, 0) {
                         let name = demangle_msvc_simple(&decorated);
                         let col_va = block.va + i as u64;
-                        // vtable is often at COL_va + sizeof(COL) aligned, or pointer just after COL reference
-                        // Heuristic: 8 bytes before a pointer to this COL is start of object; vtable at that ptr
-                        let vtable_va = find_vtable_for_col(prog, col_va);
-
-                        if let Some(cls) = report
-                            .classes
-                            .iter_mut()
-                            .find(|c| c.type_info_va == Some(td_va) || c.name == name)
-                        {
-                            cls.col_va = Some(col_va);
-                            cls.type_info_va = Some(td_va);
-                            if cls.vtable_va.is_none() {
-                                cls.vtable_va = vtable_va;
-                            }
-                            cls.kind = "msvc_col".into();
-                        } else {
-                            report.classes.push(RttiClass {
-                                name,
-                                type_info_va: Some(td_va),
-                                vtable_va,
-                                col_va: Some(col_va),
-                                kind: "msvc_col".into(),
-                            });
-                        }
+                        col_set.insert(col_va);
+                        found_cols.push((col_va, td_va, name));
                     }
                 }
             }
             i += 4;
         }
     }
-}
 
-fn find_vtable_for_col(prog: &Program, col_va: u64) -> Option<u64> {
-    // Search for a pointer-sized value equal to col_va; vtable starts at that address.
-    for block in &prog.blocks {
+    if found_cols.is_empty() {
+        return;
+    }
+
+    // Single linear pass over all mapped blocks to link every COL to its first vtable pointer.
+    let mut col_to_vtable: HashMap<u64, u64> = HashMap::with_capacity(col_set.len());
+    'scan: for block in &prog.blocks {
         let b = &block.bytes;
         let mut off = 0;
         while off + 8 <= b.len() {
             let val = u64::from_le_bytes(b[off..off + 8].try_into().unwrap());
-            if val == col_va {
-                // On MSVC x64, the COL pointer sits at vtable[-1]; first virtfn at this+8?
-                // Actually: object.vfptr -> vtable[0] which is first function; COL is at vfptr[-1].
-                // So the pointer we found is at address A where *A == col; vtable starts at A+8.
-                return Some(block.va + off as u64 + 8);
+            if col_set.contains(&val) {
+                // On MSVC x64, the COL pointer sits at vtable[-1]; vtable starts at A+8.
+                col_to_vtable
+                    .entry(val)
+                    .or_insert_with(|| block.va + off as u64 + 8);
+                if col_to_vtable.len() == col_set.len() {
+                    break 'scan;
+                }
             }
-            off += 8; // align scan
+            off += 8;
         }
     }
-    None
+
+    // O(1) index of existing classes by type_info_va and name.
+    let mut by_td: HashMap<u64, usize> = HashMap::with_capacity(report.classes.len());
+    let mut by_name: HashMap<String, usize> = HashMap::with_capacity(report.classes.len());
+    for (idx, c) in report.classes.iter().enumerate() {
+        if let Some(td) = c.type_info_va {
+            by_td.entry(td).or_insert(idx);
+        }
+        by_name.entry(c.name.clone()).or_insert(idx);
+    }
+
+    for (col_va, td_va, name) in found_cols {
+        let vtable_va = col_to_vtable.get(&col_va).copied();
+        let existing_idx = by_td
+            .get(&td_va)
+            .copied()
+            .or_else(|| by_name.get(&name).copied());
+        if let Some(idx) = existing_idx {
+            let cls = &mut report.classes[idx];
+            cls.col_va = Some(col_va);
+            cls.type_info_va = Some(td_va);
+            if cls.vtable_va.is_none() {
+                cls.vtable_va = vtable_va;
+            }
+            cls.kind = "msvc_col".into();
+            by_td.entry(td_va).or_insert(idx);
+        } else {
+            let idx = report.classes.len();
+            by_td.entry(td_va).or_insert(idx);
+            by_name.entry(name.clone()).or_insert(idx);
+            report.classes.push(RttiClass {
+                name,
+                type_info_va: Some(td_va),
+                vtable_va,
+                col_va: Some(col_va),
+                kind: "msvc_col".into(),
+            });
+        }
+    }
 }
 
 fn scan_itanium_typeinfo_names(prog: &Program) -> Vec<(u64, String)> {

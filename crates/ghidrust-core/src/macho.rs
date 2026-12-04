@@ -1,7 +1,7 @@
 //! Minimal Mach-O 64-bit little-endian loader (hand-rolled).
 //!
 //! Reference: OS X ABI Mach-O File Format / `loader.h` (`mach_header_64`,
-//! `LC_SEGMENT_64`, `LC_UNIXTHREAD` / `LC_MAIN`) — no LLVM/libobject crate.
+//! `LC_SEGMENT_64`, `LC_UNIXTHREAD` / `LC_MAIN`) - no LLVM/libobject crate.
 
 use crate::error::{Error, Result};
 use crate::program::{MemoryBlock, Program, SectionInfo};

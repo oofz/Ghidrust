@@ -1,4 +1,4 @@
-//! Remaining App session APIs — nav, search, panes catalog, layouts glue, etc.
+//! Remaining App session APIs - nav, search, panes catalog, layouts glue, etc.
 //!
 //! Extracted per demonolith Wave 7. Prefer new feature APIs here or domain modules,
 //! not growing `mod.rs` update loop.
@@ -117,7 +117,7 @@ impl GhidrustApp {
         let (label, result) = match attempt {
             Ok(v) => (stage.label(), Ok(v)),
             Err(_) if stage != DecompStage::Stage0 => {
-                // Never render an empty pane — retry at Stage-0.
+                // Never render an empty pane - retry at Stage-0.
                 let fallback =
                     stage0_pseudo_c(prog, va, STAGE0_MAX_INSNS).map(|(e, t)| (e, t, None));
                 (DecompStage::Stage0.label(), fallback)
@@ -304,7 +304,7 @@ impl GhidrustApp {
     /// Navigation → Next Bookmark.
     pub fn nav_next_bookmark(&mut self) {
         if self.bookmarks.is_empty() {
-            self.status = "No bookmarks — Bookmarks → Add".into();
+            self.status = "No bookmarks - Bookmarks → Add".into();
             self.log(self.status.clone());
             return;
         }
@@ -321,7 +321,7 @@ impl GhidrustApp {
     /// Navigation → Previous Bookmark.
     pub fn nav_prev_bookmark(&mut self) {
         if self.bookmarks.is_empty() {
-            self.status = "No bookmarks — Bookmarks → Add".into();
+            self.status = "No bookmarks - Bookmarks → Add".into();
             self.log(self.status.clone());
             return;
         }
@@ -353,7 +353,7 @@ impl GhidrustApp {
             } else {
                 f.parameters.clone()
             };
-            // Ghidrust Stage-0 has no dataflow return-type yet — commit as `undefined`.
+            // Ghidrust Stage-0 has no dataflow return-type yet - commit as `undefined`.
             (params, "undefined".to_string())
         };
         prog.edits.commit_params(entry, params.clone());
@@ -517,7 +517,7 @@ impl GhidrustApp {
         Ok(())
     }
 
-    /// Function Tags — add / remove / delete-everywhere (
+    /// Function Tags - add / remove / delete-everywhere (
     /// `FunctionTagPlugin`).
     pub fn add_function_tag(&mut self, entry: u64, tag: impl Into<String>) -> Result<(), String> {
         let tag = tag.into();
@@ -695,7 +695,7 @@ impl GhidrustApp {
             .map(|p| p.analysis.functions.iter().map(|f| f.entry).collect())
             .unwrap_or_default();
         if entries.is_empty() {
-            self.status = "No functions — run Function Start Search".into();
+            self.status = "No functions - run Function Start Search".into();
             self.log_warn(self.status.clone());
             return;
         }
@@ -717,7 +717,7 @@ impl GhidrustApp {
             .map(|p| p.analysis.functions.iter().map(|f| f.entry).collect())
             .unwrap_or_default();
         if entries.is_empty() {
-            self.status = "No functions — run Function Start Search".into();
+            self.status = "No functions - run Function Start Search".into();
             self.log_warn(self.status.clone());
             return;
         }
@@ -735,7 +735,7 @@ impl GhidrustApp {
     /// Ghidrust's PE loader doesn't yet parse the Import / Export directories, but
     /// PDB analyzers do populate `Program::analysis.pdb_symbols`. This helper
     /// returns (imports, exports) as best-effort lists derived from analyzer
-    /// output — never fabricated. Empty lists = analyzer didn't populate.
+    /// output - never fabricated. Empty lists = analyzer didn't populate.
     pub fn imports_exports(&self) -> (Vec<(u64, String)>, Vec<(u64, String)>) {
         let Some(prog) = self.program.as_ref() else {
             return (Vec::new(), Vec::new());
@@ -930,7 +930,7 @@ impl GhidrustApp {
                 end: Some(i),
             };
         } else {
-            // Outside loaded listing (or empty) — re-disassemble at target VA.
+            // Outside loaded listing (or empty) - re-disassemble at target VA.
             let prog = self
                 .program
                 .as_ref()
@@ -1484,7 +1484,7 @@ impl GhidrustApp {
         }
     }
 
-    /// Render the bottom-dock tabbed panel — `Grok` (embedded TUI) + `Console`.
+    /// Render the bottom-dock tabbed panel - `Grok` (embedded TUI) + `Console`.
     pub(crate) fn render_bottom_dock(&mut self, ui: &mut egui::Ui) {
         use crate::agent_pane::BottomTab;
         ui.horizontal(|ui| {
@@ -1508,7 +1508,7 @@ impl GhidrustApp {
         match self.grok_pane.tab {
             BottomTab::Grok => self.render_grok_tab(ui),
             BottomTab::Console => {
-                // Leaving the TUI — release keyboard so listing hotkeys work again.
+                // Leaving the TUI - release keyboard so listing hotkeys work again.
                 self.grok_pane.keyboard_captured = false;
                 self.render_console_tab(ui);
             }
@@ -1602,7 +1602,7 @@ impl GhidrustApp {
             self.grok_pane.refresh_grok_binary();
             let msg = match &self.grok_pane.grok_bin {
                 Some(p) => format!("Found grok at {}", p.display()),
-                None => "grok not found on PATH — install first".into(),
+                None => "grok not found on PATH - install first".into(),
             };
             self.log(msg);
         }
@@ -1635,7 +1635,7 @@ impl GhidrustApp {
     ///
     /// This is what makes the agent actually *know* about the open project
     /// and the currently-loaded file without needing an MCP round-trip first.
-    /// Every field is honest-empty when the underlying analysis hasn't run —
+    /// Every field is honest-empty when the underlying analysis hasn't run -
     /// matches Ghidrust's "no fabrication on empty evidence" rule.
     pub(crate) fn grok_program_facts(&self) -> ghidrust_agent::ProgramFacts {
         const TOP_FN_SAMPLE: usize = 24;
@@ -1718,13 +1718,13 @@ impl GhidrustApp {
             None => std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
         };
         let ghidrust_bin = ghidrust_agent::resolve_ghidrust_cli_bin().ok_or_else(|| {
-            "ghidrust CLI not found next to the GUI or on PATH — build `ghidrust` \
+            "ghidrust CLI not found next to the GUI or on PATH - build `ghidrust` \
  (cargo build -p ghidrust-cli -release) so MCP can start"
                 .to_string()
         })?;
         if !ghidrust_bin.is_file() {
             return Err(format!(
-                "ghidrust CLI missing at {} — MCP cannot start",
+                "ghidrust CLI missing at {} - MCP cannot start",
                 ghidrust_bin.display()
             ));
         }
@@ -1755,7 +1755,7 @@ impl GhidrustApp {
         Ok(())
     }
 
-    /// Analysis → GPU Decompile… — resolve the dialog's address (containing
+    /// Analysis → GPU Decompile… - resolve the dialog's address (containing
     /// function honesty via `resolve_function`) then run
     /// `ghidrust_decomp::gpu_decompile_to_file` (GPU pipeline with automatic
     /// CPU multipass fallback outside the `gpu` feature).
@@ -1791,7 +1791,7 @@ impl GhidrustApp {
         if !resolve.ok {
             self.tool_panes.gpu_decompile.resolve = Some(resolve);
             self.tool_panes.gpu_decompile.error =
-                Some("address did not resolve to a function — see resolve_status above".into());
+                Some("address did not resolve to a function - see resolve_status above".into());
             return;
         }
         let entry = resolve.resolved_entry.unwrap_or(addr);

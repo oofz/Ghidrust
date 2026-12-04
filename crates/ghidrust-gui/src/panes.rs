@@ -3,7 +3,7 @@
 //! Every provider bundled with 's default `.tool`, plus commonly-reached
 //! providers from `Window` menu, is enumerated here with the exact title so muscle
 //! memory transfers. Providers whose backing analysis is not yet implemented render a
-//! clearly labelled empty state that names the analyzer/model required — never fake data.
+//! clearly labelled empty state that names the analyzer/model required - never fake data.
 //!
 //! Source anchors: see internal UI notes § 1.1 and § 1.2.
 
@@ -57,8 +57,8 @@ pub enum PaneKind {
     TextEditor,
     // Project Window providers (Ghidrust fuses Project + today).
     ProjectTree,
-    // ── Agent Friction Closure §13 — tool panes (real backends, no stubs) ──
-    /// `global-metadata.dat` parser (ghidrust-il2cpp) — types / methods / images.
+    // ── Agent Friction Closure §13 - tool panes (real backends, no stubs) ──
+    /// `global-metadata.dat` parser (ghidrust-il2cpp) - types / methods / images.
     Il2cppMetadata,
     /// CodeRegistration correlation (metadata method index → binary VA).
     Il2cppMethods,
@@ -124,7 +124,7 @@ impl PaneKind {
         PaneKind::SymbolReferences,
         PaneKind::SymbolTable,
         PaneKind::TextEditor,
-        // Agent Friction Closure §13 — tool panes.
+        // Agent Friction Closure §13 - tool panes.
         PaneKind::Il2cppMetadata,
         PaneKind::Il2cppMethods,
         PaneKind::Il2cppIcalls,
@@ -342,7 +342,7 @@ impl PaneKind {
                 | PaneKind::ChecksumGenerator
                 // Grok agent console (ghidrust-agent crate).
                 | PaneKind::AgentConsole
-                // Agent Friction Closure §13 — real backends via ghidrust-core /
+                // Agent Friction Closure §13 - real backends via ghidrust-core /
                 // ghidrust-il2cpp (no empty stubs).
                 | PaneKind::Il2cppMetadata
                 | PaneKind::Il2cppMethods
@@ -411,7 +411,7 @@ impl PaneKind {
     }
 }
 
-/// Bookmark type — ships 5 standard categories + a plugin-registered Unknown.
+/// Bookmark type - ships 5 standard categories + a plugin-registered Unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BookmarkKind {
     Note,
@@ -503,7 +503,7 @@ pub fn empty_state(ui: &mut Ui, kind: PaneKind, muted: Color32) {
     ui.small(
         RichText::new(
             "Pane is present in the shell catalog. Backing analysis \
-                            and interactive actions land in later work — see \
+                            and interactive actions land in later work - see \
                             internal UI notes.",
         )
         .color(muted),
@@ -526,7 +526,7 @@ pub const fn backend_pending_message(kind: PaneKind) -> &'static str {
         PaneKind::CryptoConstants => "",
         PaneKind::Decrypt => "",
         PaneKind::DefinedData => "Defined-data proxy from strings + RTTI; Apply-at-address via DTM.",
-        PaneKind::DefinedStrings => "Uses ghidrust-core::analyzers::strings::run — session-only until Program::strings lands.",
+        PaneKind::DefinedStrings => "Uses ghidrust-core::analyzers::strings::run - session-only until Program::strings lands.",
         PaneKind::DisassembledView => "Listing-backed disassembly view.",
         PaneKind::Entropy => "Shannon entropy strip over mapped blocks.",
         PaneKind::EquatesTable => "",
@@ -541,7 +541,7 @@ pub const fn backend_pending_message(kind: PaneKind) -> &'static str {
         PaneKind::Overview => "",
         PaneKind::ProgramTree => "",
         PaneKind::ProjectTree => "",
-        PaneKind::Python => "MCP REPL — tool_name / tool_name {json} via ghidrust mcp (non-network).",
+        PaneKind::Python => "MCP REPL - tool_name / tool_name {json} via ghidrust mcp (non-network).",
         PaneKind::RecoveredStrings => "",
         PaneKind::RegisterManager => "",
         PaneKind::RelocationTable => "",

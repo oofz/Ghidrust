@@ -131,7 +131,7 @@ pub fn scan_utf16le_strings(prog: &Program, min_len: usize) -> Vec<FoundString> 
 
 fn scan_utf16le_in_bytes(base_va: u64, bytes: &[u8], min_len: usize) -> Vec<FoundString> {
     let mut out = Vec::new();
-    // Even offsets only — UTF-16LE in PE images is 2-aligned; odd starts false-positive
+    // Even offsets only - UTF-16LE in PE images is 2-aligned; odd starts false-positive
     // on ASCII data (high bytes of 0).
     let mut i = 0usize;
     while i + 1 < bytes.len() {

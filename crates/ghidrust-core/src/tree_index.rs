@@ -1,4 +1,4 @@
-//! Hand-rolled install / workspace tree index (`std::fs` only — no walkdir/globset).
+//! Hand-rolled install / workspace tree index (`std::fs` only - no walkdir/globset).
 
 use serde::{Deserialize, Serialize};
 use std::fs;

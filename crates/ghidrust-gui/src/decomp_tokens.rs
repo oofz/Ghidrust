@@ -1,4 +1,4 @@
-//! Decompiler token model — `` for cross-highlight and nav.
+//! Decompiler token model - `` for cross-highlight and nav.
 //!
 //! **Design note.** Stage-1 may supply emit-time tokens via
 //! [`from_emit_tokens`]; otherwise this module tokenises the **pseudo-C
@@ -10,7 +10,7 @@
 //! * middle-click a variable to highlight every occurrence in the pane.
 //!
 //! When the decompiler eventually emits real token spans, replace [`tokenize`]
-//! with a shim that just adopts those spans — the GUI consumer surface stays
+//! with a shim that just adopts those spans - the GUI consumer surface stays
 //! the same.
 
 /// One rendered token in the decompiler pane.
@@ -24,15 +24,15 @@ pub struct Token {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
-    /// Keyword — `if`, `else`, `goto`, `return`, `void`, primitive types, …
+    /// Keyword - `if`, `else`, `goto`, `return`, `void`, primitive types, …
     Keyword,
     /// Function name (declaration or call).
     Function,
     /// Local variable / parameter / register name.
     Variable,
-    /// Block label — `block_3:` on the left; `block_3` in `goto block_3`.
+    /// Block label - `block_3:` on the left; `block_3` in `goto block_3`.
     Label,
-    /// Numeric literal — either a scalar or an address (`0x140001000`).
+    /// Numeric literal - either a scalar or an address (`0x140001000`).
     Constant,
     /// Hex address literal (subclass of Constant with a resolved VA).
     Address,
@@ -419,7 +419,7 @@ pub fn occurrences_of<'a>(lines: &'a [DecompLine], text: &str) -> Vec<(usize, us
     hits
 }
 
-/// Return the line index (if any) whose `machine_addr == Some(va)` — used to
+/// Return the line index (if any) whose `machine_addr == Some(va)` - used to
 /// cross-highlight the decompiler when the Listing cursor moves.
 pub fn line_for_va(lines: &[DecompLine], va: u64) -> Option<usize> {
     // Prefer exact match, else nearest prior.
@@ -490,7 +490,7 @@ mod tests {
         let src = "eax + eax; // eax\n";
         let lines = tokenize(src);
         let hits = occurrences_of(&lines, "eax");
-        // Two Variable hits — the "eax" inside the comment must NOT count.
+        // Two Variable hits - the "eax" inside the comment must NOT count.
         assert_eq!(hits.len(), 2);
     }
 

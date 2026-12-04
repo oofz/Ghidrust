@@ -90,7 +90,7 @@ impl GhidrustApp {
                 }
             });
         } else {
-            ui.weak("No analyzer list saved for this session — run Analyze to record one.");
+            ui.weak("No analyzer list saved for this session - run Analyze to record one.");
         }
 
         if !self.rtti.notes.is_empty() {
@@ -110,7 +110,7 @@ impl GhidrustApp {
         if self.rtti.classes.len() > 1000 {
             ui.label(
                 egui::RichText::new(format!(
- "• Large RTTI set ({} classes) — always filter; the list is virtualized so it stays smooth.",
+ "• Large RTTI set ({} classes) - always filter; the list is virtualized so it stays smooth.",
                     self.rtti.classes.len()
                 ))
                 .color(primary),
@@ -128,7 +128,7 @@ impl GhidrustApp {
                         let va = c
                             .type_info_va
                             .map(|v| format!("{v:#x}"))
-                            .unwrap_or_else(|| "—".into());
+                            .unwrap_or_else(|| "-".into());
                         ui.monospace(format!("{va} {}", c.name));
                     }
                 });
@@ -498,7 +498,7 @@ impl GhidrustApp {
                     if let Some(va) = va {
                         ui.small(format!("Apply target: {va:#x}"));
                     } else {
-                        ui.weak("No cursor VA — click a Listing line first.");
+                        ui.weak("No cursor VA - click a Listing line first.");
                     }
                     ui.horizontal(|ui| {
                         ui.label("Filter:");
@@ -570,7 +570,7 @@ impl GhidrustApp {
                         close = true;
                     }
                 } else {
-                    self.status = "No cursor VA — click a Listing line first".into();
+                    self.status = "No cursor VA - click a Listing line first".into();
                     self.log_warn(self.status.clone());
                 }
             }
@@ -650,7 +650,7 @@ impl GhidrustApp {
             .id_salt("dtm_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // Built-In archive. Read-only leaves — 's
+                // Built-In archive. Read-only leaves - 's
                 // Built-In archive is not editable; right-click gives us
                 // Apply / +Typedef / +Pointer / Copy-to-program.
                 egui::CollapsingHeader::new("Built-In")
@@ -762,7 +762,7 @@ impl GhidrustApp {
                     .show(ui, |ui| {
                         if user_types.is_empty() && rtti_classes.is_empty() {
                             ui.weak(
- "Empty — use New… to define a Structure/Union/Enum/Typedef/FunctionDef.",
+ "Empty - use New… to define a Structure/Union/Enum/Typedef/FunctionDef.",
                             );
                         }
                         for (name, body) in &user_types {
@@ -1031,7 +1031,7 @@ impl GhidrustApp {
         });
         ui.separator();
         if self.listing.is_empty() {
-            ui.weak("No listing — double-click a project file to open.");
+            ui.weak("No listing - double-click a project file to open.");
             return;
         }
         let focus = self.listing_focus_va;
@@ -1481,7 +1481,7 @@ impl GhidrustApp {
                             resolve
                                 .resolved_entry
                                 .map(|e| format!("{e:#x}"))
-                                .unwrap_or_else(|| "—".into()),
+                                .unwrap_or_else(|| "-".into()),
                             resolve.resolve_status,
                             if resolve.ambiguous {
                                 " (ambiguous)"
@@ -1495,7 +1495,7 @@ impl GhidrustApp {
                                     .color(Color32::from_rgb(0xFB, 0xC0, 0x2D)),
                             )
                             .on_hover_text(
- "ghidrust_il2cpp::follow_stub_target — cached slot for this IL2CPP resolve thunk",
+ "ghidrust_il2cpp::follow_stub_target - cached slot for this IL2CPP resolve thunk",
                             );
                         }
                     });

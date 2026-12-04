@@ -1,4 +1,4 @@
-//! Program edits — rename/retype/comment/signature/types + dialog openers.
+//! Program edits - rename/retype/comment/signature/types + dialog openers.
 //!
 //! Extracted per demonolith Wave 6.
 

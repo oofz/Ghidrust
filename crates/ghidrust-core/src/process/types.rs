@@ -262,7 +262,7 @@ pub struct WatchResult {
     pub as_f32: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub as_f64: Option<f64>,
-    /// Present only when a float4x4 heuristic matched — not a proven type.
+    /// Present only when a float4x4 heuristic matched - not a proven type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heuristic_float4x4: Option<Vec<f32>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -6,7 +6,7 @@
 //! `ret` → `return;`, `jmp addr` → `goto L_addr;`, `jcc addr` → `if (cond)
 //! goto L_addr;`). Everything the emitter doesn't understand falls back to the
 //! `/* mnemonic operands */;` scaffolding from Stage-0 so we never invent
-//! non-existent expressions — the honesty rule from the roadmap.
+//! non-existent expressions - the honesty rule from the roadmap.
 //!
 //! This module is **opt-in**. Callers pass a lifted IR sequence alongside the
 //! decoded instruction list; if IR is missing they get the Stage-0 output.
@@ -20,8 +20,8 @@ use crate::BasicBlock;
 
 /// Emit Stage-0.5 pseudo-C for a function's basic blocks using pre-lifted IR.
 ///
-/// * `blocks` — Stage-0 basic blocks, already split by `wire_successors`.
-/// * `seq` — IR ops in linear order with source addresses; typically the output
+/// * `blocks` - Stage-0 basic blocks, already split by `wire_successors`.
+/// * `seq` - IR ops in linear order with source addresses; typically the output
 ///   of [`ghidrust_lift::lift_instructions`].
 pub fn emit_ir_pseudo_c(name: &str, entry: u64, blocks: &[BasicBlock], seq: &IrSequence) -> String {
     let ops_by_addr = group_ops_by_addr(seq);
@@ -30,7 +30,7 @@ pub fn emit_ir_pseudo_c(name: &str, entry: u64, blocks: &[BasicBlock], seq: &IrS
     let cov = lift_coverage(seq, seq.addressed.len());
     let mut out = String::new();
     out.push_str(&format!(
-        "// Ghidrust Stage-0.5 IR emit — function {name} at {entry:#x}\n"
+        "// Ghidrust Stage-0.5 IR emit - function {name} at {entry:#x}\n"
     ));
     out.push_str(&format!(
         "// blocks={} insns={} ir_ops={} lift_ratio={:.1}%\n",
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn ir_emit_falls_back_when_ir_unavailable() {
-        // `hlt` is a lifted `Trap` op — Stage-0.5 emits an honest trap
+        // `hlt` is a lifted `Trap` op - Stage-0.5 emits an honest trap
         // comment rather than fabricating a C statement. A truly unlifted
         // opcode falls back to Stage-0 scaffolding (`/* mnemonic operands */;`).
         let insn = Instruction::with_text(0x3000, vec![0xf4], "hlt", "", 1);

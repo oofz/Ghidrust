@@ -176,7 +176,7 @@ pub fn collapse_shared_stubs(
         ) && e
             .body_class
             .map(|c| {
-                // Complex only collapses when still tiny (insn heuristic stored nowhere —
+                // Complex only collapses when still tiny (insn heuristic stored nowhere -
                 // use shared_target / empty / thin / bool exclusively for hash groups).
                 matches!(
                     c,
@@ -435,7 +435,7 @@ fn is_bool_bit_test(listing: &[ghidrust_core::Instruction]) -> bool {
             has_bit = true;
         }
         if m == "shr" || m == "sar" {
-            // field extract then mask — weak signal with and/test
+            // field extract then mask - weak signal with and/test
             has_bit = has_bit || ops.contains(", 1") || ops.contains(",1");
         }
     }

@@ -1,4 +1,4 @@
-//! User-editable program state — `ProgramDB` equivalent for the Ghidrust GUI.
+//! User-editable program state - `ProgramDB` equivalent for the Ghidrust GUI.
 //!
 //! Rename / retype / edit-signature / comment operations mutate this side-car
 //! store rather than the primary analysis output. This preserves the "analyzer
@@ -69,7 +69,7 @@ pub struct RetypeEdit {
     pub type_desc: String,
 }
 
-/// One record for an equate — `EquateTablePlugin` binds a symbolic name
+/// One record for an equate - `EquateTablePlugin` binds a symbolic name
 /// to a scalar so the Listing can render `MY_FLAG` instead of `0x1234`.
 ///
 /// Equates are attached to a (VA, operand-index) pair rather than to the raw
@@ -113,7 +113,7 @@ pub struct ProgramEdits {
     /// User-applied types at specific VAs (Listing "Data Type" apply).
     #[serde(default)]
     pub applied_types: BTreeMap<u64, String>,
-    /// Equates keyed by `(va, op_index)` — `EquateTablePlugin` model.
+    /// Equates keyed by `(va, op_index)` - `EquateTablePlugin` model.
     ///
     /// Serialized as a flat `Vec` because JSON map keys must be strings.
     #[serde(default, with = "equates_serde")]
@@ -121,13 +121,13 @@ pub struct ProgramEdits {
     /// Per-function tags. Keyed by function entry VA.
     #[serde(default)]
     pub function_tags: BTreeMap<u64, BTreeSet<String>>,
-    /// The universe of tags the user has ever created — retained even when no
+    /// The universe of tags the user has ever created - retained even when no
     /// function currently uses them so the "All Tags" pane keeps them listed.
     #[serde(default)]
     pub all_function_tags: BTreeSet<String>,
 }
 
-/// Serde helper — turns the equates map into a flat `Vec` so JSON
+/// Serde helper - turns the equates map into a flat `Vec` so JSON
 /// (string-keyed) and bincode (any-keyed) can round-trip it identically.
 mod equates_serde {
     use super::EquateEdit;
@@ -164,7 +164,7 @@ mod equates_serde {
     }
 }
 
-/// Serde helper — turns the comments map into `Vec<(u64, CommentKind, String)>`
+/// Serde helper - turns the comments map into `Vec<(u64, CommentKind, String)>`
 /// so both JSON (string-keyed) and bincode (any-keyed) can round-trip it.
 mod comments_serde {
     use super::CommentKind;
@@ -451,7 +451,7 @@ impl ProgramEdits {
             .unwrap_or_default()
     }
 
-    /// Delete a tag globally — removes it from every function and from the
+    /// Delete a tag globally - removes it from every function and from the
     /// universe of known tags. Returns the number of functions the tag was
     /// removed from.
     pub fn delete_tag_everywhere(&mut self, tag: &str) -> usize {
@@ -495,7 +495,7 @@ pub struct ProgramEditTotals {
 }
 
 impl Program {
-    /// User-facing display name for `va` — checks edits first, then analyzer output.
+    /// User-facing display name for `va` - checks edits first, then analyzer output.
     pub fn display_name_at(&self, va: u64) -> Option<&str> {
         if let Some(n) = self.edits.rename_at(va) {
             return Some(n);
@@ -511,7 +511,7 @@ impl Program {
     }
 
     /// Convenience for the Symbol Tree Functions category and the Decompiler
-    /// header — prefers a user rename over the analyzer-provided one.
+    /// header - prefers a user rename over the analyzer-provided one.
     pub fn display_function_name_at(&self, entry: u64) -> Option<String> {
         self.function_at(entry).map(|f| {
             self.edits

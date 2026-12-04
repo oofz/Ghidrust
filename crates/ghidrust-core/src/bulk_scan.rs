@@ -32,7 +32,7 @@ pub fn preferred_bulk_mode() -> BulkScanMode {
     }
 }
 
-/// How a bulk scan was executed (honest reporting — never claim GPU if fallback ran).
+/// How a bulk scan was executed (honest reporting - never claim GPU if fallback ran).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BulkBackend {
@@ -300,7 +300,7 @@ pub struct GpuScanReport {
 /// 1. Feature `gpu`: attempt wgpu compute (WGSL kernel) when an adapter exists.
 ///    Large images are **multi-dispatch chunked** so each workgroup count ≤
 ///    `min(65535, device.limits.max_compute_workgroups_per_dimension)`.
-/// 2. Otherwise / on failure / panic: **CPU work-item stand-in** — same per-byte
+/// 2. Otherwise / on failure / panic: **CPU work-item stand-in** - same per-byte
 ///    classification scheduled in `GPU_WORKGROUP_BYTES` tiles on rayon.
 ///
 /// The mark kernel writes `out[i]` independently per byte; host compact rebuilds
@@ -388,7 +388,7 @@ fn scan_printable_runs_parallel_workitems(
                 m[i] = u8::from(is_printable_byte(b));
             }
         });
-    // Compact runs from mask (single pass — same as sequential oracle on flags).
+    // Compact runs from mask (single pass - same as sequential oracle on flags).
     let mut hits = Vec::new();
     let mut i = 0;
     while i < mask.len() {
@@ -454,7 +454,7 @@ fn try_gpu_printable_runs(hay: &[u8], min_len: usize) -> Result<(Vec<BulkHit>, S
 
     // Mark kernel: out[i] = 1 if printable. `base_inv` enables multi-dispatch chunking
     // when total workgroups > max_compute_workgroups_per_dimension (WebGPU 65535).
-    // Per-byte mark is independent — no halo; host compact merges runs across chunks.
+    // Per-byte mark is independent - no halo; host compact merges runs across chunks.
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("printable_mark"),
         source: wgpu::ShaderSource::Wgsl(
@@ -501,7 +501,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         contents: bytemuck::cast_slice(&out_init),
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     });
-    // params: [n, base_inv, pad, pad] — base_inv rewritten per chunk
+    // params: [n, base_inv, pad, pad] - base_inv rewritten per chunk
     let mut params = [n, 0u32, 0, 0];
     let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("params"),

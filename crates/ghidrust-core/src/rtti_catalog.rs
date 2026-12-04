@@ -1,4 +1,4 @@
-//! RTTI Catalog API — filter/exact query, multi-vtable honesty, program-scoped cache.
+//! RTTI Catalog API: filter/exact query, multi-vtable honesty, program-scoped cache.
 
 use crate::error::Result;
 use crate::program::Program;
@@ -114,11 +114,11 @@ pub fn catalog_from_report(report: &RttiReport) -> Vec<RttiCatalogEntry> {
             e.reason = Some("col_incomplete_or_no_vtable_link".into());
             e.confidence = "low".into();
             e.notes.push(
-                "vtable_vas empty — COL incomplete or link failed (not inventing RVA)".into(),
+                "vtable_vas empty: COL incomplete or link failed (not inventing RVA)".into(),
             );
         } else if e.vtable_vas.len() > 1 {
             e.notes.push(format!(
-                "multiple vtables ({}) — MI / multiple COL; do not assume single VA",
+                "multiple vtables ({}): MI / multiple COL; do not assume single VA",
                 e.vtable_vas.len()
             ));
             e.confidence = "medium".into();
@@ -152,6 +152,18 @@ fn glob_match(name: &str, pat: &str) -> bool {
         return name.starts_with(parts[0]) && name.ends_with(parts[1]);
     }
     name.contains(&pat.replace('*', ""))
+}
+
+/// Return already-cached RTTI catalog entries for `prog` without triggering a binary scan.
+pub fn rtti_catalog_cached(prog: &Program) -> Option<Vec<RttiCatalogEntry>> {
+    let id = program_identity(prog);
+    let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let c = guard.as_ref()?;
+    if c.identity == id {
+        Some(catalog_from_report(&c.report))
+    } else {
+        None
+    }
 }
 
 /// Recover (or reuse cache) full RTTI catalog for a program.
@@ -246,7 +258,7 @@ pub fn enrich_class(c: &RttiClass) -> RttiCatalogEntry {
         kind: c.kind.clone(),
     };
     if e.vtable_vas.is_empty() {
-        e.notes.push("vtable_vas empty — not inventing RVA".into());
+        e.notes.push("vtable_vas empty: not inventing RVA".into());
     }
     e
 }

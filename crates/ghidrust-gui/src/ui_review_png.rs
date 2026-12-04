@@ -1504,7 +1504,7 @@ fn paint_reverse_scene(
             ny += 10;
             cv.fill_rounded(cx_box as f32, ny as f32, cw_box as f32, ch_box as f32, DESKTOP_RADIUS, warn_bg);
             cv.stroke_rounded(cx_box as f32, ny as f32, cw_box as f32, ch_box as f32, DESKTOP_RADIUS, sem.warn);
-            pen.text(cx_box + 10, ny + 10, "Not analyzed yet — only entry listed.", DESKTOP_LABEL as i32, 600, t.on_surface, 0);
+            pen.text(cx_box + 10, ny + 10, "Not analyzed yet - only entry listed.", DESKTOP_LABEL as i32, 600, t.on_surface, 0);
             pen.text(cx_box + 10, ny + 30, "Click Auto Analyze to discover all", 11, 400, t.on_surface_variant, 0);
             pen.text(cx_box + 10, ny + 45, "functions, strings, and xrefs.", 11, 400, t.on_surface_variant, 0);
             paint_filled_pill(cv, pen, t, cx_box + 10, ny + 66, 112, 26, "Auto Analyze", DESKTOP_LABEL as i32, None);
@@ -2188,7 +2188,7 @@ fn paint_pages(
         },
     );
 
-    // Reverse workspace (Light, Analyzed tiny_x64.pe — Functions tab active with ENTRY + ✓ C badges)
+    // Reverse workspace (Light, Analyzed tiny_x64.pe - Functions tab active with ENTRY + ✓ C badges)
     scene(
         dib,
         pen,

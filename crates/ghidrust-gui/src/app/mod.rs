@@ -1,6 +1,6 @@
 //! Application composition root (`GhidrustApp`) and frame loop glue.
 //!
-//! Extracted per demonolith Wave 0 — new UI panes land in sibling modules,
+//! Extracted per demonolith Wave 0 - new UI panes land in sibling modules,
 //! not here.
 
 mod analysis_job;
@@ -57,7 +57,7 @@ use std::path::PathBuf;
 /// Locate the workspace `skill/SKILL.md` when running from a repo checkout so
 /// the Grok session prompt can inline the exhaustive catalog. When Ghidrust
 /// is installed as a released binary and no adjacent skill file exists we
-/// return `(String::new(), None)` — the `SystemPromptBuilder` still emits the
+/// return `(String::new(), None)` - the `SystemPromptBuilder` still emits the
 /// honesty rules from its own body, just without the catalog.
 pub(crate) fn load_skill_body() -> (String, Option<PathBuf>) {
     let candidates: Vec<PathBuf> = {
@@ -71,7 +71,7 @@ pub(crate) fn load_skill_body() -> (String, Option<PathBuf>) {
                 }
             }
         }
-        // 2. Workspace-local (development layout — cargo run from repo root).
+        // 2. Workspace-local (development layout - cargo run from repo root).
         if let Ok(cwd) = std::env::current_dir() {
             v.push(cwd.join("skill").join("SKILL.md"));
             v.push(cwd.join(".").join("skill").join("SKILL.md"));
@@ -207,7 +207,7 @@ pub(crate) struct GhidrustApp {
     show_symbol_tree: bool,
     show_console: bool,
     /// Bottom dock (Grok/Console) height in points. Owned by us so the
-    /// top-edge drag grip can resize reliably — egui's built-in
+    /// top-edge drag grip can resize reliably - egui's built-in
     /// `TopBottomPanel::resizable` snaps back unless content expands, which
     /// is easy to get wrong across versions. The initial value is `scroll_md`
     /// so the embedded TUI has room under the one-row bar.
@@ -222,7 +222,7 @@ pub(crate) struct GhidrustApp {
     /// Tree selection (may differ from active until Open).
     tree_selected_id: Option<String>,
     project_tree_expanded: bool,
-    /// Pending delete: (file id, display name) — shown in confirm dialog.
+    /// Pending delete: (file id, display name) - shown in confirm dialog.
     pending_delete: Option<(String, String)>,
     /// Dismissible banner after analysis finishes.
     analysis_done_banner: Option<String>,
@@ -349,7 +349,7 @@ pub(crate) struct GhidrustApp {
     bytes_pane_rows: usize,
     /// Filter for Symbol References pane (name / address substring).
     symbol_refs_filter: String,
-    /// Symbol References focus (target VA) — set from Symbol Table row.
+    /// Symbol References focus (target VA) - set from Symbol Table row.
     symbol_refs_target: Option<u64>,
     /// Hide IL2CPP resolve-stub source rows (`ghidrust_il2cpp::is_resolve_stub_va`).
     symbol_refs_hide_stubs: bool,
@@ -361,13 +361,13 @@ pub(crate) struct GhidrustApp {
     equate_dialog_op: u8,
     equate_dialog_name: String,
     equate_dialog_value: String,
-    /// Function Tags — new-tag input + selected tag for row highlight.
+    /// Function Tags - new-tag input + selected tag for row highlight.
     function_tags_new_input: String,
     /// External Programs filter.
     external_programs_filter: String,
-    /// Data Type Preview — selected built-in for preview.
+    /// Data Type Preview - selected built-in for preview.
     data_type_preview_selected: String,
-    /// Checksum Generator — cached results.
+    /// Checksum Generator - cached results.
     checksum_last: Option<ChecksumReport>,
     /// Search → For Scalars.
     show_search_scalars_dialog: bool,
@@ -384,12 +384,12 @@ pub(crate) struct GhidrustApp {
     // ── Graphs & maps ────────────────────────────────────
     /// Function Graph / Call Graph / Call Trees session state.
     graph_state: GraphPaneState,
-    /// Function Call Trees — top-level nodes (rebuilt on cursor change).
+    /// Function Call Trees - top-level nodes (rebuilt on cursor change).
     call_tree_incoming: Vec<CallTreeNode>,
     call_tree_outgoing: Vec<CallTreeNode>,
     /// Register Manager pane state (session-only until backend lattice lands).
     register_manager: RegisterManagerState,
-    /// Memory Map editor — pending row edits (Add row).
+    /// Memory Map editor - pending row edits (Add row).
     memory_map_new_name: String,
     memory_map_new_va: String,
     memory_map_new_size: String,
@@ -420,7 +420,7 @@ pub(crate) struct GhidrustApp {
     /// One project per window means one session at a time; skill is auto-wired
     /// into `<project>/.grok/skills/` on project open; MCP/context on Start.
     grok_pane: crate::agent_pane::GrokPaneState,
-    // ── Agent Friction Closure §13 — tool panes ─────────────────────────
+    // ── Agent Friction Closure §13 - tool panes ─────────────────────────
     /// Session state for IL2CPP Metadata/Methods/ICalls, Install Inventory,
     /// File System Browser, Analysis Artifacts, and the GPU Decompile dialog.
     tool_panes: crate::tool_panes::ToolPanesState,
@@ -661,7 +661,7 @@ impl GhidrustApp {
             path_input: String::new(),
             project_dir_input: String::new(),
             project_name_input: "MyProject".into(),
-            status: "Ready — File → New/Open Project, then File → Import binary".into(),
+            status: "Ready - File → New/Open Project, then File → Import binary".into(),
             console: vec!["Ghidrust CodeBrowser started.".into()],
             theme: ThemeMode::Light,
             project: None,
@@ -720,7 +720,7 @@ impl GhidrustApp {
             decomp_entry: None,
             decomp_text: String::new(),
             decomp_status: String::new(),
-            // Stage-1 is now the default GUI decompiler stage —
+            // Stage-1 is now the default GUI decompiler stage -
             // real SSA + structure + types instead of the mnemonic-scaffold
             // Stage-0 preview. Users can still pick Stage-0/Stage-0.5 from
             // the stage picker combo box.
@@ -873,12 +873,12 @@ impl eframe::App for GhidrustApp {
 
         self.draw_menubar(ctx);
 
-        // TUI can claim focus/keys first — otherwise `G` opens Go To while typing.
+        // TUI can claim focus/keys first - otherwise `G` opens Go To while typing.
 
         self.draw_shell_chrome(ctx);
 
         // Bottom dock: Grok TUI (default) + Console / Raw Log tabs. Prefer
-        // owning height + a painted drag grip — without them egui pins the
+        // owning height + a painted drag grip - without them egui pins the
         // panel to `default_height` and the drag handle becomes a 4px sliver
         // that's easy to miss.
         if self.show_console
@@ -893,7 +893,7 @@ impl eframe::App for GhidrustApp {
             let d = self.theme_spec().density;
             // Own the height ourselves + paint a real drag grip. Built-in
             // `resizable(true)` on TopBottomPanel is unreliable here (snaps
-            // back when content doesn't expand — egui #581 / 0.31).
+            // back when content doesn't expand - egui #581 / 0.31).
             let max_h = (screen_h - d.panel_symbol_min).max(d.scroll_sm);
             let min_h = d.console_min;
             self.console_height = self.console_height.clamp(min_h, max_h);
@@ -1100,7 +1100,7 @@ impl eframe::App for GhidrustApp {
                             .map(|s| s.as_str())
                             .unwrap_or("finishing…");
                         ui.label(
-                            egui::RichText::new(format!("{} — {step}/{n}", job.file_label))
+                            egui::RichText::new(format!("{} - {step}/{n}", job.file_label))
                                 .color(on_surface)
                                 .strong(),
                         );

@@ -1,4 +1,4 @@
-// Multi-pass GPU decompile kernels — all buffers stay in VRAM until final emit readback.
+// Multi-pass GPU decompile kernels: all buffers stay in VRAM until final emit readback.
 // Stages: decode_walk → mark_leaders → build_blocks → emit_text
 
 struct Params {

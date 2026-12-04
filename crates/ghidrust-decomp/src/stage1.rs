@@ -1,4 +1,4 @@
-//! **Stage-1 SSA-C emit** — combine [`ghidrust_ssa`] renamed IR,
+//! **Stage-1 SSA-C emit** - combine [`ghidrust_ssa`] renamed IR,
 //! [`ghidrust_structure::structure_function`] regions, and
 //! [`ghidrust_types::recover`] locals/params into a structured pseudo-C
 //! rendering.
@@ -7,7 +7,7 @@
 //! enough of the CFG, callers get a real `if`/`while`/`return` skeleton with
 //! versioned SSA operands and typed parameter list. When structuring falls
 //! back to `goto` for irreducible regions, or when lift coverage is too low,
-//! Stage-1 still emits every block Stage-0 emitted — no fabrication.
+//! Stage-1 still emits every block Stage-0 emitted - no fabrication.
 
 use crate::emit_hints::EmitHints;
 use crate::emit_tokens::{EmitToken, EmitTokenKind, TokenSink};
@@ -106,7 +106,7 @@ pub fn emit_stage1_full(
     let mut ssa = build_ssa(&cfg);
     // propagate copies, forward memory round-trips
     // (store→load), fold constant arithmetic, drop dead pure ops. Order
-    // matters — const_fold expects copies already threaded, and DCE
+    // matters - const_fold expects copies already threaded, and DCE
     // shouldn't run until we know which values still have a live use.
     let _ = copy_propagate(&mut ssa);
     let _ = load_store_propagate(&mut ssa);
@@ -156,7 +156,7 @@ fn render_function(
 ) -> (String, Vec<EmitToken>) {
     let mut out = String::new();
     let mut sink = TokenSink::default();
-    let hdr = format!("// Ghidrust Stage-1 SSA-C emit — function {name} at {entry:#x}\n");
+    let hdr = format!("// Ghidrust Stage-1 SSA-C emit - function {name} at {entry:#x}\n");
     out.push_str(&hdr);
     sink.comment_line(hdr.trim_end());
     let meta = format!(
@@ -171,7 +171,7 @@ fn render_function(
     out.push_str(&meta);
     sink.comment_line(meta.trim_end());
 
-    // Function signature — driven by recovered return type + params.
+    // Function signature - driven by recovered return type + params.
     let ret_c = types.signature.return_type.c_style();
     out.push_str(&format!("{ret_c} {name}("));
     sink.push(EmitTokenKind::Type, &ret_c, None);
@@ -206,12 +206,12 @@ fn render_function(
     out.push_str(") {\n");
     sink.text(") {\n");
 
-    // Recovered structs — emitted as forward declarations so the pointer
+    // Recovered structs - emitted as forward declarations so the pointer
     // types have a definition to reference.
     if !types.structs.is_empty() {
         for (_key, s) in &types.structs {
             out.push_str(&format!(
-                "    /* struct {} — recovered fields: {} */\n",
+                "    /* struct {} - recovered fields: {} */\n",
                 s.tag,
                 s.fields.len()
             ));
@@ -451,7 +451,7 @@ fn render_block_body(
         if phi.out.version == 0 {
             continue;
         }
-        // Skip phis whose incoming values all match the phi's own key —
+        // Skip phis whose incoming values all match the phi's own key -
         // those are just "same variable coming from every predecessor" and
         // Stage-1's typed variables handle the naming already.
         let all_trivial = phi
@@ -735,7 +735,7 @@ fn unop(sym: &str, op: &SsaOp, ctx: &mut RenderCtx) -> Option<String> {
 
 /// Render a pointer dereference. When the pointer base has a recovered
 /// [`RustType::StructPtr`] and the address is `base + K` for a known
-/// field offset, render as `base->field_<hex>` — the same shape 's
+/// field offset, render as `base->field_<hex>` - the same shape 's
 /// PrintC uses when a struct DataType is committed. Falls back to plain
 /// `*(addr)` when the shape isn't recognized.
 fn format_deref(addr: &SsaOperand, ctx: &RenderCtx) -> String {
@@ -932,7 +932,7 @@ pub struct Stage1Summary {
     /// Fraction of structured leaves that are unstructured `goto`s.
     /// Lab target is <0.15.
     pub goto_rate: f32,
-    /// Recovered struct seed count — a proxy for how much struct/array
+    /// Recovered struct seed count - a proxy for how much struct/array
     /// shape Stage-1 was able to lift from load/store patterns.
     pub structs: usize,
 }
@@ -1001,7 +1001,7 @@ mod tests {
     #[test]
     fn stage1_prologue_emits_return_and_function_header() {
         // push rbp; mov rbp,rsp; xor eax,eax; pop rbp; ret
-        // The `xor eax,eax` before ret is a `return 0` idiom — recovered
+        // The `xor eax,eax` before ret is a `return 0` idiom - recovered
         // return type is uint32_t, not void.
         let bytes = [0x55, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0x5d, 0xc3];
         let rep = stage1_bytes(&bytes, 0x1000, "prologue");
@@ -1145,7 +1145,7 @@ mod tests {
         let hints = structure_hints_from(&prog);
         assert!(
             !hints.switches.is_empty(),
-            "expected switch analyzer to populate hints — got {} switches",
+            "expected switch analyzer to populate hints - got {} switches",
             hints.switches.len()
         );
         // Each hint carries the analyzer's jump_va + case list verbatim.
@@ -1157,7 +1157,7 @@ mod tests {
     #[test]
     fn stage1_pipeline_folds_and_dces_dead_arithmetic() {
         // t0 = 0x100; t1 = 0x20; rax = t0 + t1; ret
-        // — Stage-1 should render `rax = 0x120;` (const-folded), then keep
+        // - Stage-1 should render `rax = 0x120;` (const-folded), then keep
         // the assignment because rax is a return-value register (DCE seed).
         // 48 c7 c0 00 01 00 00   mov rax, 0x100
         // 48 c7 c1 20 00 00 00   mov rcx, 0x20
@@ -1179,13 +1179,13 @@ mod tests {
 
     #[test]
     fn stage1_pipeline_drops_dead_pure_arithmetic() {
-        // ecx = 0; ret  — rcx is not a return register, DCE should drop it.
+        // ecx = 0; ret  - rcx is not a return register, DCE should drop it.
         // 31 c9  xor ecx, ecx
         // c3     ret
         let rep = stage1_bytes(&[0x31, 0xc9, 0xc3], 0x6000, "dead_ecx");
         // The bare `ret` should be present.
         assert!(rep.pseudo_c.contains("return;"));
-        // rcx should not appear in a live assignment (`ecx#N = 0;`) —
+        // rcx should not appear in a live assignment (`ecx#N = 0;`) -
         // DCE dropped it. It may still surface in a comment note.
         let live_assign = rep
             .pseudo_c
@@ -1245,7 +1245,7 @@ mod tests {
     #[test]
     fn stage1_falls_back_when_lift_ratio_too_low() {
         use ghidrust_decode::Instruction;
-        // `hlt` now lifts to a `Trap` op — Stage-1 preserves that as a
+        // `hlt` now lifts to a `Trap` op - Stage-1 preserves that as a
         // trap comment so the output stays honest without fabricating C.
         let insn = Instruction::with_text(0x4000, vec![0xf4], "hlt", "", 1);
         let d = decompile_instructions("halted", 0x4000, &[insn.clone()]);
@@ -1280,7 +1280,7 @@ mod tests {
         use crate::emit_hints::EmitHints;
         use ghidrust_decode::Instruction;
         use std::collections::BTreeMap;
-        // call 0x401000 — named via EmitHints
+        // call 0x401000 - named via EmitHints
         let call = Instruction::with_text(
             0x1000,
             vec![0xe8, 0x00, 0x00, 0x00, 0x00],
@@ -1292,7 +1292,7 @@ mod tests {
         let d = decompile_instructions("caller", 0x1000, &[call.clone(), ret.clone()]);
         let mut hints = EmitHints::default();
         hints.call_names = BTreeMap::from([(0x401000u64, "CreateFileW".into())]);
-        // Also try IAT-style constant the lift may use — at minimum tokens + header exist.
+        // Also try IAT-style constant the lift may use - at minimum tokens + header exist.
         let rep = emit_stage1_full(
             &d.name,
             d.entry,

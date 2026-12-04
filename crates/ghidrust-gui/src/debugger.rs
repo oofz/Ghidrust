@@ -142,34 +142,34 @@ impl DebuggerPane {
     pub const fn backend_message(self) -> &'static str {
         match self {
             DebuggerPane::Targets => {
- "Live Process Bridge (Windows) — ghidrust_core::process_list/attach."
+ "Live Process Bridge (Windows) - ghidrust_core::process_list/attach."
             }
             DebuggerPane::Threads => {
-                "Live Process Bridge — process_threads (debug mode)."
+                "Live Process Bridge - process_threads (debug mode)."
             }
             DebuggerPane::Modules => {
-                "Live Process Bridge (Windows) — ghidrust_core::process_modules + static_to_live."
+                "Live Process Bridge (Windows) - ghidrust_core::process_modules + static_to_live."
             }
             DebuggerPane::Regions => {
-                "Live Process Bridge (Windows) — ghidrust_core::process_regions (VirtualQueryEx)."
+                "Live Process Bridge (Windows) - ghidrust_core::process_regions (VirtualQueryEx)."
             }
             DebuggerPane::Registers => {
-                "Live Process Bridge — process_thread_context_get/set (debug mode, editable x64 CONTEXT)."
+                "Live Process Bridge - process_thread_context_get/set (debug mode, editable x64 CONTEXT)."
             }
             DebuggerPane::Stack => {
-                "Live Process Bridge — process_stack (debug mode, RBP/pdata unwind)."
+                "Live Process Bridge - process_stack (debug mode, RBP/pdata unwind)."
             }
             DebuggerPane::Breakpoints => {
-                "Live Process Bridge — process_break_set/clear/list (software INT3, debug mode)."
+                "Live Process Bridge - process_break_set/clear/list (software INT3, debug mode)."
             }
             DebuggerPane::MemoryBytes => {
-                "Live Process Bridge (Windows) — ghidrust_core::process_read (ReadProcessMemory)."
+                "Live Process Bridge (Windows) - ghidrust_core::process_read (ReadProcessMemory)."
             }
             DebuggerPane::Watches => {
-                "Live Process Bridge — process_watch_expr (pointer-chase DSL)."
+                "Live Process Bridge - process_watch_expr (pointer-chase DSL)."
             }
             DebuggerPane::DebuggerConsole => {
-                "Debugger console — session log + command line (process helpers / mcp_host)."
+                "Debugger console - session log + command line (process helpers / mcp_host)."
             }
         }
     }
@@ -607,7 +607,7 @@ impl DebuggerState {
                 | "registers"
                 | "threads"
         ) {
-            self.log("no live session — attach/launch first");
+            self.log("no live session - attach/launch first");
             return;
         }
 
@@ -974,7 +974,7 @@ impl DebuggerState {
                 let rs = sess.run_state.as_str();
                 if self.suspended {
                     format!(
-                        "{mode}/{rs} · {name} · pid={} · session={} — Resume to run",
+                        "{mode}/{rs} · {name} · pid={} · session={} - Resume to run",
                         sess.pid, sess.session_id
                     )
                 } else if let Some(stop) = &self.last_stop {
@@ -989,7 +989,7 @@ impl DebuggerState {
                     )
                 }
             }
-            None => "Detached — Attach a PID or Launch an image (Mode: observe|debug)".into(),
+            None => "Detached - Attach a PID or Launch an image (Mode: observe|debug)".into(),
         }
     }
 
@@ -997,10 +997,10 @@ impl DebuggerState {
     pub fn window_title(&self) -> String {
         match (&self.session, &self.process_display_name) {
             (Some(sess), Some(name)) if self.suspended => {
-                format!("Debugger — {name} [suspended] (pid={})", sess.pid)
+                format!("Debugger - {name} [suspended] (pid={})", sess.pid)
             }
-            (Some(sess), Some(name)) => format!("Debugger — {name} (pid={})", sess.pid),
-            (Some(sess), None) => format!("Debugger — pid={}", sess.pid),
+            (Some(sess), Some(name)) => format!("Debugger - {name} (pid={})", sess.pid),
+            (Some(sess), None) => format!("Debugger - pid={}", sess.pid),
             _ => "Debugger".into(),
         }
     }
@@ -1143,7 +1143,7 @@ pub fn draw_launch_dialog(ctx: &egui::Context, state: &mut DebuggerState, muted:
         .show(ctx, |ui| {
             ui.small(
                 RichText::new(
- "CREATE_SUSPENDED spawn + read-only attach. Not a debug break-at-entry — use Resume after inspect.",
+ "CREATE_SUSPENDED spawn + read-only attach. Not a debug break-at-entry - use Resume after inspect.",
                 )
                 .color(muted),
             );
@@ -1410,7 +1410,7 @@ fn render_targets(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
     });
     if state.session.is_some() {
         ui.small(
-            RichText::new("Already attached — use Detach in the status bar to switch targets.")
+            RichText::new("Already attached - use Detach in the status bar to switch targets.")
                 .color(muted),
         );
     }
@@ -1433,7 +1433,7 @@ fn render_targets(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
         }
     });
     if state.process_list_cache.is_empty() {
-        ui.weak("No process list loaded — click Refresh (Windows Toolhelp32 snapshot).");
+        ui.weak("No process list loaded - click Refresh (Windows Toolhelp32 snapshot).");
         return;
     }
     let q = state.targets_filter.to_ascii_lowercase();
@@ -1467,7 +1467,7 @@ fn render_targets(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
                     for p in &rows {
                         ui.monospace(format!("{}", p.pid));
                         ui.label(&p.name);
-                        ui.small(p.path.as_deref().unwrap_or("—"));
+                        ui.small(p.path.as_deref().unwrap_or("-"));
                         if ui
                             .add_enabled(can_attach, egui::Button::new("Attach").small())
                             .clicked()
@@ -1489,7 +1489,7 @@ fn attach(state: &mut DebuggerState, pid: u32) {
 
 fn render_modules(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
     let Some(sess) = state.session.clone() else {
-        ui.weak("No live target — attach one from Targets first.");
+        ui.weak("No live target - attach one from Targets first.");
         return;
     };
     ui.horizontal(|ui| {
@@ -1512,7 +1512,7 @@ fn render_modules(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
         );
     });
     if state.modules_cache.is_empty() {
-        ui.weak("No modules cached — click Refresh modules.");
+        ui.weak("No modules cached - click Refresh modules.");
     } else {
         let q = state.modules_filter.to_ascii_lowercase();
         let rows: Vec<&ModuleInfo> = state
@@ -1554,7 +1554,7 @@ fn render_modules(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
                             ui.monospace(format!("{:#x}", m.base));
                             ui.monospace(format!("{:#x}", m.size));
                             ui.label(&m.name);
-                            ui.small(m.path.as_deref().unwrap_or("—"));
+                            ui.small(m.path.as_deref().unwrap_or("-"));
                             if ui
                                 .small_button("Memory")
                                 .on_hover_text("Read Memory Bytes at module base")
@@ -1629,7 +1629,7 @@ fn render_modules(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
 
 fn render_regions(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
     let Some(sess) = state.session.clone() else {
-        ui.weak("No live target — attach one from Targets first.");
+        ui.weak("No live target - attach one from Targets first.");
         return;
     };
     ui.horizontal(|ui| {
@@ -1646,7 +1646,7 @@ fn render_regions(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
         }
     });
     if state.regions_cache.is_empty() {
-        ui.weak("No regions cached — click Refresh regions.");
+        ui.weak("No regions cached - click Refresh regions.");
         return;
     }
     ui.small(format!("{} region(s)", state.regions_cache.len()));
@@ -1670,7 +1670,7 @@ fn render_regions(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
 
 fn render_memory_bytes(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
     let Some(sess) = state.session.clone() else {
-        ui.weak("No live target — attach one from Targets first.");
+        ui.weak("No live target - attach one from Targets first.");
         return;
     };
     ui.small(RichText::new(format!("pid={} · live ReadProcessMemory", sess.pid)).color(muted));
@@ -1717,7 +1717,7 @@ fn render_memory_bytes(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
         }
     }
     let Some(read) = &state.mem_bytes_last else {
-        ui.weak("No read yet — enter a VA + size and click Read.");
+        ui.weak("No read yet - enter a VA + size and click Read.");
         return;
     };
     let mod_subtitle = state
@@ -1761,7 +1761,7 @@ fn render_memory_bytes(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
 
 fn render_breakpoints(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
     let Some(sess) = state.session.clone() else {
-        ui.weak("No live target — attach with mode=debug to set software breakpoints.");
+        ui.weak("No live target - attach with mode=debug to set software breakpoints.");
         return;
     };
     if sess.mode != SessionMode::Debug {
@@ -1842,7 +1842,7 @@ fn render_breakpoints(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
 
 fn render_watches(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
     let Some(sess) = state.session.clone() else {
-        ui.weak("No live target — attach first, then add pointer-chase expressions.");
+        ui.weak("No live target - attach first, then add pointer-chase expressions.");
         return;
     };
     ui.small(
@@ -1966,14 +1966,14 @@ fn render_watches(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
                     ui.monospace(
                         r.final_va
                             .map(|v| format!("{v:#x}"))
-                            .unwrap_or_else(|| "—".into()),
+                            .unwrap_or_else(|| "-".into()),
                     );
                     let val = r
                         .error
                         .clone()
                         .or_else(|| r.as_u64.map(|u| format!("{u:#x}")))
                         .or_else(|| r.value_hex.clone())
-                        .unwrap_or_else(|| "—".into());
+                        .unwrap_or_else(|| "-".into());
                     let t = if r.heuristic {
                         format!("{val} (heuristic)")
                     } else {
@@ -1981,7 +1981,7 @@ fn render_watches(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
                     };
                     ui.small(t);
                 } else {
-                    ui.small("—");
+                    ui.small("-");
                     ui.small(RichText::new("Refresh").color(muted));
                 }
                 if ui.small_button("Delete").clicked() {
@@ -2012,7 +2012,7 @@ fn render_threads(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
         }
     });
     if state.threads_cache.is_empty() {
-        ui.weak("No threads — Refresh or wait for a stop.");
+        ui.weak("No threads - Refresh or wait for a stop.");
         return;
     }
     egui::Grid::new("dbg_threads_grid")
@@ -2053,7 +2053,7 @@ fn render_registers(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
                 state
                     .active_thread_id
                     .map(|t| t.to_string())
-                    .unwrap_or_else(|| "—".into())
+                    .unwrap_or_else(|| "-".into())
             ))
             .color(muted),
         );
@@ -2065,7 +2065,7 @@ fn render_registers(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
         ui.small(format!("last stop: {} rip={:#x}", stop.reason, stop.rip));
     }
     if state.registers_cache.is_none() {
-        ui.weak("No register cache — stop on a BP or Refresh after selecting a thread.");
+        ui.weak("No register cache - stop on a BP or Refresh after selecting a thread.");
         return;
     }
     if state.reg_edit.is_empty() {
@@ -2129,7 +2129,7 @@ fn render_stack(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
         }
     });
     if state.stack_cache.is_empty() {
-        ui.weak("No frames — stop on a BP then Refresh.");
+        ui.weak("No frames - stop on a BP then Refresh.");
         return;
     }
     let mut goto = None;
@@ -2152,11 +2152,11 @@ fn render_stack(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
                         if ui.link(format!("{:#x}", f.rip)).clicked() {
                             goto = Some(f.rip);
                         }
-                        ui.small(f.module.as_deref().unwrap_or("—"));
+                        ui.small(f.module.as_deref().unwrap_or("-"));
                         ui.monospace(
                             f.rva
                                 .map(|r| format!("{r:#x}"))
-                                .unwrap_or_else(|| "—".into()),
+                                .unwrap_or_else(|| "-".into()),
                         );
                         ui.end_row();
                     }
@@ -2208,7 +2208,7 @@ fn render_console(state: &mut DebuggerState, ui: &mut Ui, muted: Color32) {
         .max_height(ThemeDensity::FIB_DESKTOP.scroll_sm)
         .show(ui, |ui| {
             if state.console_log.is_empty() {
-                ui.weak("No events yet — type a command below.");
+                ui.weak("No events yet - type a command below.");
             }
             for line in &state.console_log {
                 ui.monospace(line);
@@ -2467,7 +2467,7 @@ mod tests {
     #[test]
     fn enable_tool_opens_host_on_targets() {
         let mut s = DebuggerState::default();
-        // May fail to list processes in CI/non-Windows — still must open host.
+        // May fail to list processes in CI/non-Windows - still must open host.
         s.enabled = false;
         s.host_open = false;
         s.active_tab = DebuggerPane::Stack;

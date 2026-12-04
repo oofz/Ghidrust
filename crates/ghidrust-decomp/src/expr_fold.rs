@@ -1,11 +1,11 @@
-//! R1 — Expression folding for Stage-1 emit.
+//! R1 - Expression folding for Stage-1 emit.
 //!
 //! Pure SSA defs with a single use are inlined into their consumer as a
 //! nested C expression instead of a temporary assignment. Multi-use or
 //! impure ops (call/store/load with side effects) stay as statements.
 //!
 //! Honesty: [`OpCode::Unimplemented`] / [`OpCode::Trap`] are never folded
-//! into expressions — they remain comments.
+//! into expressions - they remain comments.
 
 use ghidrust_ir::{AddrSpace, OpCode};
 use ghidrust_ssa::{SsaFunction, SsaOp, SsaOperand, SsaValue};
@@ -75,7 +75,7 @@ impl FoldPlan {
             if !is_pure_foldable(op.opcode) {
                 continue;
             }
-            // Keep stack locals as named statements — they are user-visible.
+            // Keep stack locals as named statements - they are user-visible.
             if val.space == AddrSpace::Stack {
                 continue;
             }

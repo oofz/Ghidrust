@@ -5,7 +5,7 @@
 //!
 //! Oracles are pulled from the shipped analyzer test contract
 //! (`crates/ghidrust-core/tests/analyzer_content.rs`) and the decompile crate
-//! tests. No commercial decompiler / C output is claimed — only in-repo expectations.
+//! tests. No commercial decompiler / C output is claimed - only in-repo expectations.
 //!
 //! Re-run:
 //! cargo test -p ghidrust-cli -test eval_analysis_decompile - -nocapture
@@ -691,7 +691,7 @@ fn eval_one_analyzer(check: &AnalyzerCheck) -> EvalRow {
     row.status = if status_ok && oracle_pass {
         "PASS"
     } else if status_ok && !oracle_pass {
-        // Analyzer ran but the fixture-specific oracle wasn't met — count FAIL.
+        // Analyzer ran but the fixture-specific oracle wasn't met - count FAIL.
         "FAIL"
     } else {
         "FAIL"
@@ -964,7 +964,7 @@ fn eval_gpu_decompile(fixture: &str) -> EvalRow {
     } else if !gpu_present {
         row.status = "SKIP";
         row.evidence = format!(
-            "{} — no GPU adapter detected (backend={})",
+            "{} - no GPU adapter detected (backend={})",
             row.evidence, backend
         );
     } else {
@@ -1043,7 +1043,7 @@ fn write_report(rows: &[EvalRow], env: &Value, report_md: &Path, report_json: &P
         }
     }
     let mut md = String::new();
-    md.push_str("# Ghidrust — Analyzer + Decompile Evaluation Report\n\n");
+    md.push_str("# Ghidrust - Analyzer + Decompile Evaluation Report\n\n");
     md.push_str("This report is emitted by the integration test\n");
     md.push_str("`crates/ghidrust-cli/tests/eval_analysis_decompile.rs`, which\n");
     md.push_str("shells out to the built `ghidrust` CLI and judges each check\n");
@@ -1121,7 +1121,7 @@ fn write_report(rows: &[EvalRow], env: &Value, report_md: &Path, report_json: &P
     if !failures.is_empty() {
         md.push_str("## Failures (stderr / detail)\n\n");
         for f in failures {
-            md.push_str(&format!("### {} — `{}`\n\n", f.name(), f.fixture));
+            md.push_str(&format!("### {} - `{}`\n\n", f.name(), f.fixture));
             md.push_str(&format!("- evidence: {}\n", f.evidence));
             if let Some(err) = &f.error {
                 md.push_str("- error/stderr:\n\n```\n");
@@ -1235,7 +1235,7 @@ fn eval_analysis_decompile() {
     for check in analyzer_checks() {
         let row = eval_one_analyzer(&check);
         eprintln!(
-            "[analyzer] {:<45} fixture={:<20} status={:<4} — {}",
+            "[analyzer] {:<45} fixture={:<20} status={:<4} - {}",
             row.name(),
             row.fixture,
             row.status,
@@ -1249,7 +1249,7 @@ fn eval_analysis_decompile() {
     for &fx in &["analysis_lab.pe", "tiny_x64.pe"] {
         let r = eval_decompile_stage0(fx);
         eprintln!(
-            "[decomp ] {:<45} fixture={:<20} status={:<4} — {}",
+            "[decomp ] {:<45} fixture={:<20} status={:<4} - {}",
             r.name(),
             r.fixture,
             r.status,
@@ -1258,7 +1258,7 @@ fn eval_analysis_decompile() {
         rows.push(r);
         let r = eval_decompile_stage05(fx);
         eprintln!(
-            "[decomp ] {:<45} fixture={:<20} status={:<4} — {}",
+            "[decomp ] {:<45} fixture={:<20} status={:<4} - {}",
             r.name(),
             r.fixture,
             r.status,
@@ -1268,7 +1268,7 @@ fn eval_analysis_decompile() {
     }
     let r = eval_decompile_bench("analysis_lab.pe");
     eprintln!(
-        "[decomp ] {:<45} fixture={:<20} status={:<4} — {}",
+        "[decomp ] {:<45} fixture={:<20} status={:<4} - {}",
         r.name(),
         r.fixture,
         r.status,
@@ -1277,7 +1277,7 @@ fn eval_analysis_decompile() {
     rows.push(r);
     let r = eval_re_bench("analysis_lab.pe");
     eprintln!(
-        "[decomp ] {:<45} fixture={:<20} status={:<4} — {}",
+        "[decomp ] {:<45} fixture={:<20} status={:<4} - {}",
         r.name(),
         r.fixture,
         r.status,
@@ -1286,7 +1286,7 @@ fn eval_analysis_decompile() {
     rows.push(r);
     let r = eval_gpu_decompile("tiny_x64.pe");
     eprintln!(
-        "[decomp ] {:<45} fixture={:<20} status={:<4} — {}",
+        "[decomp ] {:<45} fixture={:<20} status={:<4} - {}",
         r.name(),
         r.fixture,
         r.status,
@@ -1312,7 +1312,7 @@ fn eval_analysis_decompile() {
     eprintln!("json : {}", report_json.display);
 
     // Regression gate: no FAILs. Any FAIL means an in-repo oracle now disagrees
-    // with the shipped CLI output — that is a real regression, not eval noise.
+    // with the shipped CLI output - that is a real regression, not eval noise.
     // The report is written regardless so the failure is fully attributable.
     assert_eq!(
         fail,

@@ -96,7 +96,7 @@ impl CaptureBackend for ReplayBackend {
     }
 }
 
-/// Placeholder live backend — reports unavailable unless env enables loopback inject.
+/// Placeholder live backend - reports unavailable unless env enables loopback inject.
 pub struct LiveStubBackend {
     emitted: bool,
 }

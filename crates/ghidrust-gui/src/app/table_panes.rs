@@ -22,7 +22,7 @@ use ghidrust_core::{
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// Data Type Preview — every well-known Stage-0 interpretation of `bytes`.
+/// Data Type Preview - every well-known Stage-0 interpretation of `bytes`.
 pub(crate) fn preview_all(bytes: &[u8]) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     if let Some(&b) = bytes.first() {
@@ -190,7 +190,7 @@ impl GhidrustApp {
                     self.bookmark_dialog_description = format!("bookmark @ {va:#x}");
                     self.show_bookmark_dialog = true;
                 } else {
-                    self.status = "No cursor VA — click a Listing line first".into();
+                    self.status = "No cursor VA - click a Listing line first".into();
                     self.log(self.status.clone());
                 }
             }
@@ -198,7 +198,7 @@ impl GhidrustApp {
         ui.separator();
 
         if self.bookmarks.is_empty() {
-            ui.weak("No bookmarks yet — click Add at cursor to place one.");
+            ui.weak("No bookmarks yet - click Add at cursor to place one.");
             return;
         }
 
@@ -423,7 +423,7 @@ impl GhidrustApp {
                                         .on_hover_text(joined);
                                 }
                                 None => {
-                                    ui.small(egui::RichText::new("—").color(muted));
+                                    ui.small(egui::RichText::new("-").color(muted));
                                 }
                             }
                             if ui.small_button("Delete").clicked() {
@@ -483,7 +483,7 @@ impl GhidrustApp {
         };
         let n_total = prog.analysis.functions.len();
         if n_total == 0 {
-            ui.weak("No functions — run Function Start Search.");
+            ui.weak("No functions - run Function Start Search.");
             return;
         }
         ui.horizontal(|ui| {
@@ -755,7 +755,7 @@ impl GhidrustApp {
             muted,
         );
         if self.strings.is_empty() {
-            ui.weak("No strings yet — run ASCII Strings analyzer.");
+            ui.weak("No strings yet - run ASCII Strings analyzer.");
             return;
         }
         ui.horizontal(|ui| {
@@ -831,7 +831,7 @@ impl GhidrustApp {
         if rows.is_empty() {
             ui.small(
                 egui::RichText::new(
-                    "No PE base-reloc / ELF RELA entries parsed — showing section metadata.",
+                    "No PE base-reloc / ELF RELA entries parsed - showing section metadata.",
                 )
                 .color(muted)
                 .italics(),
@@ -904,7 +904,7 @@ impl GhidrustApp {
             "CommentWindowPlugin · shows EOL/Pre/Post/Plate/Repeatable edits + bookmarks",
             muted,
         );
-        // Filter row — CommentWindow provides both a text filter and
+        // Filter row - CommentWindow provides both a text filter and
         // a per-kind toggle.
         ui.horizontal(|ui| {
             ui.label("Filter:");
@@ -932,7 +932,7 @@ impl GhidrustApp {
                 });
         });
         ui.separator();
-        // Real edited comments from ProgramEdits — one row per (va, kind).
+        // Real edited comments from ProgramEdits - one row per (va, kind).
         let mut rows: Vec<(&'static str, u64, String)> = Vec::new();
         if let Some(prog) = self.program.as_ref() {
             for ((va, kind), text) in &prog.edits.comments {
@@ -967,7 +967,7 @@ impl GhidrustApp {
         });
         if rows.is_empty() {
             ui.weak(
- "No comments/bookmarks match — set a comment with `;` on a Listing line, or add a Bookmark.",
+ "No comments/bookmarks match - set a comment with `;` on a Listing line, or add a Bookmark.",
             );
             return;
         }
@@ -1051,7 +1051,7 @@ impl GhidrustApp {
             }
         };
         if self.strings.is_empty() && rtti_rows.is_empty() {
-            ui.weak("No defined data (strings/RTTI) available yet — run ASCII Strings / RTTI analyzers.");
+            ui.weak("No defined data (strings/RTTI) available yet - run ASCII Strings / RTTI analyzers.");
             return;
         }
         let str_rows: Vec<(u64, String)> = self
@@ -1104,7 +1104,7 @@ impl GhidrustApp {
 
     // ── Byte Viewer / Symbol References / Equates / Tags ─
 
-    /// ByteViewerPluginue — split hex / ASCII view of the
+    /// ByteViewerPluginue - split hex / ASCII view of the
     /// program's memory around the current cursor. Bytes-per-line combo,
     /// programmable offset override, and click-to-navigate address column.
     pub(crate) fn ui_bytes_pane(&mut self, ui: &mut egui::Ui, muted: Color32, primary: Color32) {
@@ -1118,7 +1118,7 @@ impl GhidrustApp {
             ui.weak("No program loaded.");
             return;
         };
-        // Cursor tracking — default to Listing focus, editable via combo.
+        // Cursor tracking - default to Listing focus, editable via combo.
         if self.bytes_pane_va.is_none() {
             self.bytes_pane_va = self
                 .listing_focus_va
@@ -1220,7 +1220,7 @@ impl GhidrustApp {
         }
     }
 
-    /// `Symbol References` provider — a table of every xref pointing
+    /// `Symbol References` provider - a table of every xref pointing
     /// at the currently selected symbol (or the cursor VA).
     pub(crate) fn ui_symbol_references(&mut self, ui: &mut egui::Ui, muted: Color32) {
         catalog_heading(
@@ -1259,12 +1259,12 @@ impl GhidrustApp {
             }
             ui.checkbox(&mut self.symbol_refs_hide_stubs, "Hide resolve stubs")
                 .on_hover_text(
-                    "ghidrust_il2cpp::is_resolve_stub_va — hide IL2CPP lazy resolve thunks",
+                    "ghidrust_il2cpp::is_resolve_stub_va - hide IL2CPP lazy resolve thunks",
                 );
         });
         ui.separator();
         let Some(target) = target else {
-            ui.weak("No target — set cursor or type a VA above.");
+            ui.weak("No target - set cursor or type a VA above.");
             return;
         };
         let refs = self.xrefs_to_va(target);
@@ -1338,7 +1338,7 @@ impl GhidrustApp {
                             }
                             ui.label(label_at(r.from));
                             ui.monospace(r.kind);
-                            ui.small(cls.as_deref().unwrap_or("—"));
+                            ui.small(cls.as_deref().unwrap_or("-"));
                             ui.label(&r.preview);
                             ui.end_row();
                         }
@@ -1349,7 +1349,7 @@ impl GhidrustApp {
         }
     }
 
-    /// `EquateTablePlugin` — two-pane: equate groups + per-equate refs.
+    /// `EquateTablePlugin` - two-pane: equate groups + per-equate refs.
     pub(crate) fn ui_equates_table(&mut self, ui: &mut egui::Ui, muted: Color32) {
         catalog_heading(
             ui,
@@ -1389,7 +1389,7 @@ impl GhidrustApp {
             })
             .collect();
         if filtered.is_empty() {
-            ui.weak("No equates — use \"Add equate at cursor\" over a scalar operand.");
+            ui.weak("No equates - use \"Add equate at cursor\" over a scalar operand.");
             return;
         }
         let mut clear: Option<(u64, u8)> = None;
@@ -1478,7 +1478,7 @@ impl GhidrustApp {
         }
     }
 
-    /// `FunctionTagPlugin` — two-pane: assigned tags for current fn,
+    /// `FunctionTagPlugin` - two-pane: assigned tags for current fn,
     /// All Tags with counts.
     pub(crate) fn ui_function_tags(&mut self, ui: &mut egui::Ui, muted: Color32) {
         catalog_heading(
@@ -1518,7 +1518,7 @@ impl GhidrustApp {
             cols[0].strong("Assigned to this function");
             cols[0].separator();
             if assigned.is_empty() {
-                cols[0].weak("No tags — add one from the right pane, or type a new tag.");
+                cols[0].weak("No tags - add one from the right pane, or type a new tag.");
             } else {
                 for t in &assigned {
                     cols[0].horizontal(|ui| {
@@ -1603,9 +1603,9 @@ impl GhidrustApp {
         }
     }
 
-    /// `ReferencesPlugin` — External Programs table. Rendered from
+    /// `ReferencesPlugin` - External Programs table. Rendered from
     /// analyzer-driven `imports_exports` output (PDB symbols, `idata`
-    /// sections, demangled `dllexport` symbols) — never fabricated.
+    /// sections, demangled `dllexport` symbols) - never fabricated.
     pub(crate) fn ui_external_programs(&mut self, ui: &mut egui::Ui, muted: Color32) {
         catalog_heading(
             ui,
@@ -1690,7 +1690,7 @@ impl GhidrustApp {
                             ui.end_row();
                         }
                         if imports.is_empty() && exports.is_empty() {
-                            ui.weak("No imports/exports — analyzer did not populate any.");
+                            ui.weak("No imports/exports - analyzer did not populate any.");
                             ui.end_row();
                         }
                     });
@@ -1700,7 +1700,7 @@ impl GhidrustApp {
         }
     }
 
-    /// `DataTypePreviewPlugin` — preview interpretation of bytes at
+    /// `DataTypePreviewPlugin` - preview interpretation of bytes at
     /// the current cursor under the chosen built-in type.
     pub(crate) fn ui_data_type_preview(&mut self, ui: &mut egui::Ui, muted: Color32) {
         catalog_heading(
@@ -1755,7 +1755,7 @@ impl GhidrustApp {
             });
     }
 
-    /// `ComputeChecksumsPlugin` — CRC-32 / Adler-32 / Fletcher / raw
+    /// `ComputeChecksumsPlugin` - CRC-32 / Adler-32 / Fletcher / raw
     /// sum panels over the loaded image or a chosen block.
     pub(crate) fn ui_checksum_generator(&mut self, ui: &mut egui::Ui, muted: Color32) {
         catalog_heading(
@@ -1787,7 +1787,7 @@ impl GhidrustApp {
         ui.separator();
         match &self.checksum_last {
             None => {
-                ui.weak("No checksum computed yet — click Whole image or a block above.");
+                ui.weak("No checksum computed yet - click Whole image or a block above.");
             }
             Some(r) => {
                 egui::Grid::new("checksum_grid")

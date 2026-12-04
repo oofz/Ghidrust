@@ -2,7 +2,7 @@
 //!
 //! Prefers a one-shot CLI mapping when args are sufficient; otherwise runs
 //! JSON-RPC `initialize` + `tools/call` over `ghidrust mcp` stdio. Network
-//! (`net_*`) tools are rejected here — use the Network host panes instead.
+//! (`net_*`) tools are rejected here - use the Network host panes instead.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -12,7 +12,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 /// Resolve workspace / PATH `ghidrust` (`ghidrust.exe` on Windows).
 pub fn resolve_cli_bin() -> Result<PathBuf, String> {
     ghidrust_agent::resolve_ghidrust_cli_bin().ok_or_else(|| {
-        "ghidrust CLI not found next to the GUI or on PATH — build \
+        "ghidrust CLI not found next to the GUI or on PATH - build \
          `cargo build -p ghidrust-cli` (debug/release) so Script Manager / MCP REPL can run"
             .into()
     })
@@ -21,7 +21,7 @@ pub fn resolve_cli_bin() -> Result<PathBuf, String> {
 fn reject_net(tool: &str) -> Result<(), String> {
     if tool.starts_with("net_") {
         Err(format!(
-            "refusing `{tool}` — network tools are not wired in Script Manager / MCP REPL"
+            "refusing `{tool}` - network tools are not wired in Script Manager / MCP REPL"
         ))
     } else {
         Ok(())

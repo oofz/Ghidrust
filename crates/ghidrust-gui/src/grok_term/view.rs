@@ -49,7 +49,7 @@ fn show_terminal_cells(
 ) -> bool {
     let font = FontId::monospace(FONT_SIZE);
     let galley = ui.fonts(|f| f.layout_no_wrap("W".into(), font.clone(), Color32::WHITE));
-    // Integer cell metrics — fractional sizes drift vs ConPTY cols/rows.
+    // Integer cell metrics - fractional sizes drift vs ConPTY cols/rows.
     let cell_w = galley.size().x.ceil().max(7.0);
     let cell_h = galley.size().y.ceil().max(14.0);
 
@@ -190,7 +190,7 @@ fn handle_pointer(
         if was_drag {
             finish_host_selection(ui, session);
         } else {
-            // Plain click elsewhere — drop highlight; forward click to Grok.
+            // Plain click elsewhere - drop highlight; forward click to Grok.
             session.clear_selection();
             let (c, r) = (cell.0 + 1, cell.1 + 1);
             session.write_bytes(format!("\x1b[<0;{c};{r}M").as_bytes());

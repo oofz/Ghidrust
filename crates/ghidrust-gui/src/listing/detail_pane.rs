@@ -28,7 +28,7 @@ pub fn ui_detail_pane(ui: &mut egui::Ui, insn: &Instruction, arch: Arch) {
     });
     ui.separator();
     let Some(d) = insn.detail.as_ref() else {
-        ui.weak("No structured detail — enable Detail in the Listing toolbar and Apply.");
+        ui.weak("No structured detail - enable Detail in the Listing toolbar and Apply.");
         return;
     };
     if !d.groups.is_empty() {
@@ -90,7 +90,7 @@ pub fn detail_rows(insn: &Instruction, arch: Arch) -> Vec<(String, String)> {
     let Some(d) = insn.detail.as_ref() else {
         rows.push((
             "Detail".into(),
-            "No structured detail — enable Detail in the Listing toolbar and Apply.".into(),
+            "No structured detail - enable Detail in the Listing toolbar and Apply.".into(),
         ));
         return rows;
     };
@@ -162,14 +162,14 @@ fn format_operand(arch: Arch, op: &Operand) -> String {
             segment,
             size,
         } => {
-            let base_s = reg_name(arch, *base).unwrap_or("—");
+            let base_s = reg_name(arch, *base).unwrap_or("-");
             let idx_s = if index.0 != 0 {
-                reg_name(arch, *index).unwrap_or("—")
+                reg_name(arch, *index).unwrap_or("-")
             } else {
                 ""
             };
             let seg_s = if segment.0 != 0 {
-                reg_name(arch, *segment).unwrap_or("—")
+                reg_name(arch, *segment).unwrap_or("-")
             } else {
                 ""
             };

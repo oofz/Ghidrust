@@ -1,4 +1,4 @@
-//! Function ID — small in-tree signature corpus (hash of first N code bytes → name).
+//! Function ID - small in-tree signature corpus (hash of first N code bytes → name).
 
 use super::AnalyzerOutput;
 use crate::error::Result;

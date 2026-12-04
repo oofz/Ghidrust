@@ -286,10 +286,10 @@ fn parse_header(data: &[u8], version: i32, dialect: MetadataDialect) -> Result<M
     let (_vt_off, _vt_sz) = read_u32_pair(data, &mut off)?;
     let (_io_off, _io_sz) = read_u32_pair(data, &mut off)?;
     let (type_definitions_offset, type_definitions_size) = read_u32_pair(data, &mut off)?;
-    // rgctx only <= 24.1 — skipped for supported dialects
+    // rgctx only <= 24.1 - skipped for supported dialects
     let (images_offset, images_size) = read_u32_pair(data, &mut off)?;
     let (assemblies_offset, assemblies_size) = read_u32_pair(data, &mut off)?;
-    // metadataUsage only < 27 — skipped
+    // metadataUsage only < 27 - skipped
     let (_field_refs_off, _field_refs_sz) = read_u32_pair(data, &mut off)?;
     let (_ref_asm_off, _ref_asm_sz) = read_u32_pair(data, &mut off)?;
     if version < 29 {
@@ -309,7 +309,7 @@ fn parse_header(data: &[u8], version: i32, dialect: MetadataDialect) -> Result<M
 
     // Sanity: first table often starts at header size.
     if string_literal_offset as usize != off && string_literal_offset as usize + 8 < data.len() {
-        // Not fatal — some builds pad or reorder; keep going.
+        // Not fatal - some builds pad or reorder; keep going.
     }
 
     Ok(MetadataHeader {
@@ -484,10 +484,10 @@ pub fn load_metadata_flexible(
 /// Load clear `global-metadata.dat` (or documented aliases) from a directory.
 ///
 /// Expected layout (see `docs/IL2CPP.md`):
-/// - `DIR/global-metadata.dat` — preferred clear dump
-/// - `DIR/metadata.dat` — alternate name
+/// - `DIR/global-metadata.dat` - preferred clear dump
+/// - `DIR/metadata.dat` - alternate name
 /// - `DIR/global-metadata.dat.decrypted`
-/// - `DIR/*/il2cpp_data/Metadata/global-metadata.dat` — one level of player-data nesting
+/// - `DIR/*/il2cpp_data/Metadata/global-metadata.dat` - one level of player-data nesting
 ///
 /// Sectioned v39+/v106 dumps are not reassembled in P0; place a clear monolithic
 /// file in the directory. Encrypted files fail closed (do not invent RVAs).

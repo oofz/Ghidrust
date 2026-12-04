@@ -1,18 +1,18 @@
-//! System prompt builder — assembles the initial context the agent sees on
+//! System prompt builder - assembles the initial context the agent sees on
 //! session start plus a small delta at each new binary load.
 //!
 //! The prompt is a single string composed of three parts:
 //!
-//! 1. **Ghidrust honesty envelope** — verbatim `SKILL.md` "agent rules"
+//! 1. **Ghidrust honesty envelope** - verbatim `SKILL.md` "agent rules"
 //!    (no-fabrication, exact analyzer names, staged decompile guardrails).
-//! 2. **Program facts** — live JSON snapshot the agent can reference when
-//!    naming addresses / sections / functions. Never fabricated — the GUI
+//! 2. **Program facts** - live JSON snapshot the agent can reference when
+//!    naming addresses / sections / functions. Never fabricated - the GUI
 //!    fills this in from `Program` state, so if a field is unknown it stays
 //!    unknown (empty).
-//! 3. **User-facing guidance** — tells the agent to jump the pane / listing
+//! 3. **User-facing guidance** - tells the agent to jump the pane / listing
 //!    on tool results and remind the user about `airgap` / `read-only` mode.
 //!
-//! This module is intentionally UI-free — the GUI passes a
+//! This module is intentionally UI-free - the GUI passes a
 //! [`ProgramFacts`] snapshot and gets back a plain `String` it can hand to the
 //! `AgentSession`.
 
@@ -138,11 +138,11 @@ impl<'a> SystemPromptBuilder<'a> {
         );
 
         out.push_str("## Non-negotiable rules\n\n");
-        out.push_str("- Never invent analysis. If a binary hasn't been loaded, say so — do not fabricate addresses, symbols, or decompile output.\n");
+        out.push_str("- Never invent analysis. If a binary hasn't been loaded, say so - do not fabricate addresses, symbols, or decompile output.\n");
         out.push_str("- Always acquire addresses through a tool call (`load`, `analyze`, `function_at`, `get_xrefs_*`). Never guess a VA.\n");
-        out.push_str("- Use exact analyzer names from `list_analyzers` when calling `analyze` — no abbreviations.\n");
+        out.push_str("- Use exact analyzer names from `list_analyzers` when calling `analyze` - no abbreviations.\n");
         out.push_str("- Emit decompile output at the stage the tool returned. Do not claim parity with other decompilers.\n");
-        out.push_str("- Do not conflate other MCP servers with Ghidrust MCP — this is Ghidrust.\n");
+        out.push_str("- Do not conflate other MCP servers with Ghidrust MCP - this is Ghidrust.\n");
 
         if self.read_only_note {
             out.push_str("- Session mode is currently **read-only**. Destructive tools (rename_*, set_comment, apply_patch, project_*) will be rejected. Ask the user to switch to `full` mode if you need them, and always show the intended change first.\n");
@@ -168,7 +168,7 @@ impl<'a> SystemPromptBuilder<'a> {
                  or claiming decompile capabilities.\n",
             );
         } else {
-            out.push_str("## Ghidrust skill (verbatim — the authoritative catalog)\n\n");
+            out.push_str("## Ghidrust skill (verbatim - the authoritative catalog)\n\n");
             out.push_str(self.skill_md);
         }
 
