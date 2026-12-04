@@ -387,7 +387,7 @@ fn handle_input(ui: &mut Ui, session: &mut GrokTermSession) {
     });
 
     if let Some(text) = paste.as_ref().filter(|t| !t.is_empty()) {
-        session.write_bytes(text.as_bytes());
+        session.write_paste(text);
         session.clear_selection();
     }
 

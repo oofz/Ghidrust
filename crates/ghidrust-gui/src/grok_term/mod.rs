@@ -10,5 +10,7 @@ mod session;
 mod view;
 
 pub use fonts::install_terminal_fonts;
+#[cfg(feature = "gpui-shell")]
+pub use session::encode_gpui_key;
 pub use session::GrokTermSession;
 pub use view::show_terminal;

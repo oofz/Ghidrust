@@ -139,6 +139,74 @@ pub fn select_blockers(has_va: bool) -> Option<String> {
     }
 }
 
+/// Apply one GPUI keystroke to an editable single-line input buffer (`Shell::line`).
+///
+/// Explicitly handles `"space"` because GPUI on Windows emits `key: "space"`
+/// with `key_char: None`.
+#[cfg_attr(not(feature = "gpui-shell"), allow(dead_code))]
+pub fn apply_line_key(
+    line: &mut String,
+    capture_line: &mut bool,
+    name: &str,
+    key_char: Option<&str>,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    platform: bool,
+) {
+    if name == "backspace" {
+        line.pop();
+        return;
+    }
+    if name == "escape" {
+        *capture_line = false;
+        return;
+    }
+    if name == "enter" || name == "return" || ctrl || platform || alt {
+        return;
+    }
+    if name == "space" {
+        line.push(' ');
+        return;
+    }
+    if let Some(ch) = key_char.filter(|s| !s.is_empty()) {
+        line.push_str(ch);
+        return;
+    }
+    let mut chars = name.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        if !ch.is_control() {
+            let ch = if shift && ch.is_ascii_lowercase() {
+                ch.to_ascii_uppercase()
+            } else {
+                ch
+            };
+            line.push(ch);
+        }
+    }
+}
+
+/// Whether the embedded Grok terminal should consume keyboard events rather
+/// than yielding to a modal dialog, search palette, line input, or popup menu.
+#[cfg_attr(not(feature = "gpui-shell"), allow(dead_code))]
+pub fn grok_accepts_keys(
+    grok_running: bool,
+    capture_line: bool,
+    palette_open: bool,
+    has_dialog: bool,
+    menu_open: bool,
+    gear_open: bool,
+    has_ctx_menu: bool,
+) -> bool {
+    grok_running
+        && !capture_line
+        && !palette_open
+        && !has_dialog
+        && !menu_open
+        && !gear_open
+        && !has_ctx_menu
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +325,45 @@ mod tests {
             recent.first().map(String::as_str),
             Some(dir.to_str().unwrap())
         );
+    }
+
+    #[test]
+    fn apply_line_key_handles_space_backspace_escape_and_modifiers() {
+        let mut line = String::new();
+        let mut capture = true;
+
+        apply_line_key(&mut line, &mut capture, "h", Some("h"), false, false, false, false);
+        apply_line_key(&mut line, &mut capture, "i", Some("i"), false, false, false, false);
+        // Windows GPUI sends "space" with key_char = None
+        apply_line_key(&mut line, &mut capture, "space", None, false, false, false, false);
+        // Shift+Space still appends a space
+        apply_line_key(&mut line, &mut capture, "space", None, false, false, true, false);
+        // Ctrl/Alt/Platform+Space must not append
+        apply_line_key(&mut line, &mut capture, "space", None, true, false, false, false);
+        apply_line_key(&mut line, &mut capture, "space", None, false, true, false, false);
+        apply_line_key(&mut line, &mut capture, "space", None, false, false, false, true);
+        // macOS/Linux GPUI may provide key_char = Some(" ")
+        apply_line_key(&mut line, &mut capture, "space", Some(" "), false, false, false, false);
+        apply_line_key(&mut line, &mut capture, "g", None, false, false, true, false);
+        assert_eq!(line, "hi   G");
+        assert!(capture);
+
+        apply_line_key(&mut line, &mut capture, "backspace", None, false, false, false, false);
+        assert_eq!(line, "hi   ");
+
+        apply_line_key(&mut line, &mut capture, "escape", None, false, false, false, false);
+        assert!(!capture);
+    }
+
+    #[test]
+    fn grok_accepts_keys_yields_to_overlays_and_capture_line() {
+        assert!(grok_accepts_keys(true, false, false, false, false, false, false));
+        assert!(!grok_accepts_keys(false, false, false, false, false, false, false));
+        assert!(!grok_accepts_keys(true, true, false, false, false, false, false));
+        assert!(!grok_accepts_keys(true, false, true, false, false, false, false));
+        assert!(!grok_accepts_keys(true, false, false, true, false, false, false));
+        assert!(!grok_accepts_keys(true, false, false, false, true, false, false));
+        assert!(!grok_accepts_keys(true, false, false, false, false, true, false));
+        assert!(!grok_accepts_keys(true, false, false, false, false, false, true));
     }
 }

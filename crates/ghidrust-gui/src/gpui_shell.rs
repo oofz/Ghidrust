@@ -134,8 +134,16 @@ struct Ink {
     syntax_comment: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingFocus {
+    Shell,
+    Grok,
+}
+
 struct Shell {
     focus: FocusHandle,
+    grok_focus: FocusHandle,
+    pending_focus: Option<PendingFocus>,
     dark: bool,
     workspace: Workspace,
     dialog: Option<Dialog>,
@@ -300,6 +308,8 @@ impl Shell {
         .detach();
         Self {
             focus: cx.focus_handle(),
+            grok_focus: cx.focus_handle(),
+            pending_focus: None,
             dark: false,
             workspace: Workspace::Project,
             dialog: None,
@@ -667,6 +677,7 @@ impl Shell {
         if let Some(session) = &mut self.grok {
             if session.poll_exited() {
                 self.grok = None;
+                self.pending_focus = Some(PendingFocus::Shell);
                 self.grok_note = "Grok exited. Start Grok opens a new session.".into();
                 self.status = self.grok_note.clone();
                 return true;
@@ -862,9 +873,12 @@ impl Shell {
     }
 
     fn put_click(&mut self, st: crate::gpui_click::ClickState) {
+        let prev_workspace = self.workspace;
         let status_now = st.status.clone();
         let pending_jobs = st.pending_jobs;
         let program_closed = st.program.is_none() && status_now == "Program closed";
+        let grok_alive = st.grok_alive;
+        let bottom_tab_grok = st.bottom_tab == "grok";
         self.status = st.status;
         self.workspace = workspace_from(&st.workspace);
         self.dialog = st.dialog.as_deref().and_then(dialog_from);
@@ -971,6 +985,16 @@ impl Shell {
             self.bottom_focus = false;
         }
         self.dispatch_pending_jobs(pending_jobs);
+        if self.capture_line || self.palette_open || self.dialog.is_some() || !grok_alive {
+            self.pending_focus = Some(PendingFocus::Shell);
+        } else if self.workspace == Workspace::Agent
+            && self.grok.is_some()
+            && (prev_workspace != Workspace::Agent || bottom_tab_grok)
+        {
+            self.pending_focus = Some(PendingFocus::Grok);
+        } else if prev_workspace == Workspace::Agent && self.workspace != Workspace::Agent {
+            self.pending_focus = Some(PendingFocus::Shell);
+        }
         let status = self.status.clone();
         self.push_console(&status);
     }
@@ -2191,7 +2215,10 @@ impl Shell {
                     bin.display()
                 ));
                 self.grok = Some(session);
-                self.focus.focus(window);
+                self.capture_line = false;
+                self.palette_open = false;
+                self.pending_focus = None;
+                self.grok_focus.focus(window);
             }
             Err(e) => {
                 self.grok_note = e.clone();
@@ -2202,6 +2229,95 @@ impl Shell {
 
     fn stop_grok(&mut self) {
         self.act("grok-stop");
+    }
+
+    fn grok_accepts_keys(&self) -> bool {
+        crate::gpui_actions::grok_accepts_keys(
+            self.grok.is_some(),
+            self.capture_line,
+            self.palette_open,
+            self.dialog.is_some(),
+            !self.menu_open.is_empty(),
+            self.gear_open,
+            self.conn_ctx_menu.is_some() || self.reverse_ctx_menu.is_some(),
+        )
+    }
+
+    fn paste_grok(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|t| !t.is_empty())
+        else {
+            return false;
+        };
+        if let Some(session) = &mut self.grok {
+            session.clear_selection();
+            session.write_paste(&text);
+            self.note(format!("Pasted {} chars to Grok", text.len()));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn handle_grok_key(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        if !self.grok_accepts_keys() {
+            return false;
+        }
+        let name = key.key.as_str();
+        let mods = key.modifiers;
+        let ctrl = mods.control || mods.platform;
+
+        // Leave system close-window chord to the OS window manager.
+        if mods.alt && !ctrl && !mods.shift && name == "f4" {
+            return false;
+        }
+
+        // Terminal copy chords: Ctrl+Shift+C always copies; Ctrl+Insert copies when selected.
+        if ctrl && mods.shift && !mods.alt && name == "c" {
+            self.copy_terminal(cx);
+            return true;
+        }
+        if ctrl
+            && !mods.shift
+            && !mods.alt
+            && name == "insert"
+            && self.grok.as_ref().and_then(|s| s.selection_text()).is_some()
+        {
+            self.copy_terminal(cx);
+            return true;
+        }
+
+        // Terminal paste chords: Ctrl+Shift+V and Shift+Insert always paste clipboard text.
+        if ctrl && mods.shift && !mods.alt && name == "v" {
+            let _ = self.paste_grok(cx);
+            return true;
+        }
+        if mods.shift && !ctrl && !mods.alt && name == "insert" {
+            if !self.paste_grok(cx) {
+                if let Some(session) = &mut self.grok {
+                    session.clear_selection();
+                    session.write_bytes(&[0x16]);
+                }
+            }
+            return true;
+        }
+
+        // Ctrl+V pastes clipboard text when available, else forwards 0x16 to Grok
+        // (matching grok_term/view.rs for image-paste / verbatim-next).
+        if ctrl && !mods.shift && !mods.alt && name == "v" && self.paste_grok(cx) {
+            return true;
+        }
+
+        if let Some(bytes) = pty_bytes(key) {
+            if let Some(session) = &mut self.grok {
+                session.clear_selection();
+                session.write_bytes(&bytes);
+            }
+            return true;
+        }
+        false
     }
 
     fn chrome_bar(&mut self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
@@ -2244,7 +2360,7 @@ impl Shell {
                     .child("Ghidrust")
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        cx.listener(|this, _: &MouseUpEvent, window, cx| {
                             this.menu_open.clear();
                             this.palette_open = false;
                             this.gear_open = false;
@@ -2257,6 +2373,8 @@ impl Shell {
                             } else {
                                 Workspace::Project
                             };
+                            this.pending_focus = None;
+                            this.focus.focus(window);
                             cx.notify();
                         }),
                     ),
@@ -2505,7 +2623,7 @@ impl Shell {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                cx.listener(move |this, _: &MouseUpEvent, window, cx| {
                     let id = match workspace {
                         Workspace::Project => "rail-Project",
                         Workspace::Reverse => "rail-Reverse",
@@ -2514,7 +2632,15 @@ impl Shell {
                         Workspace::Agent => "rail-Agent",
                         _ => "rail-Project",
                     };
+                    this.palette_open = false;
                     this.act(id);
+                    if workspace == Workspace::Agent && this.grok_accepts_keys() {
+                        this.pending_focus = None;
+                        this.grok_focus.focus(window);
+                    } else if workspace != Workspace::Agent {
+                        this.pending_focus = None;
+                        this.focus.focus(window);
+                    }
                     cx.notify();
                 }),
             )
@@ -5157,6 +5283,16 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(target) = self.pending_focus.take() {
+            match target {
+                PendingFocus::Grok if self.grok_accepts_keys() => {
+                    self.grok_focus.focus(window);
+                }
+                PendingFocus::Grok | PendingFocus::Shell => {
+                    self.focus.focus(window);
+                }
+            }
+        }
         let ink = self.ink();
         let bar = self.chrome_bar(ink, cx);
         let menu = self.menu_float(ink, cx);
@@ -5200,6 +5336,7 @@ impl Render for Shell {
         };
         let status = self.status_bar(ink);
         div()
+            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .size_full()
@@ -5214,11 +5351,13 @@ impl Render for Shell {
                     this.conn_ctx_menu = None;
                     this.reverse_ctx_menu = None;
                     this.act("chrome.palette");
+                    this.pending_focus = None;
                     this.focus.focus(window);
                     cx.notify();
                     return;
                 }
                 if key == "escape" {
+                    let mut dismissed = true;
                     if this.conn_ctx_menu.is_some() || this.reverse_ctx_menu.is_some() {
                         this.conn_ctx_menu = None;
                         this.reverse_ctx_menu = None;
@@ -5236,8 +5375,26 @@ impl Render for Shell {
                         if this.program.is_some() {
                             this.workspace = Workspace::Reverse;
                         }
-                    } else {
+                    } else if this.capture_line {
                         this.capture_line = false;
+                    } else {
+                        dismissed = false;
+                    }
+                    if !dismissed
+                        && this.workspace == Workspace::Agent
+                        && this.tool.is_empty()
+                        && this.grok_accepts_keys()
+                    {
+                        this.grok_focus.focus(window);
+                        if this.handle_grok_key(&ev.keystroke, cx) {
+                            cx.stop_propagation();
+                        }
+                    } else if dismissed
+                        && this.workspace == Workspace::Agent
+                        && this.tool.is_empty()
+                        && this.grok_accepts_keys()
+                    {
+                        this.grok_focus.focus(window);
                     }
                     cx.notify();
                     return;
@@ -5312,6 +5469,19 @@ impl Render for Shell {
                         }
                         _ => {}
                     }
+                    return;
+                }
+                // Safety net: in full-screen Agent workspace with Grok running and no
+                // overlay/input active, forward keys straight to Grok and lock focus.
+                if this.workspace == Workspace::Agent
+                    && this.tool.is_empty()
+                    && this.grok_accepts_keys()
+                {
+                    this.grok_focus.focus(window);
+                    if this.handle_grok_key(&ev.keystroke, cx) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
                 }
             }))
             .child(bar)
@@ -5328,21 +5498,33 @@ impl Render for Shell {
                         .size_full()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
                                 this.menu_open.clear();
                                 this.gear_open = false;
                                 this.conn_ctx_menu = None;
                                 this.reverse_ctx_menu = None;
+                                if this.workspace == Workspace::Agent
+                                    && this.tool.is_empty()
+                                    && this.grok_accepts_keys()
+                                {
+                                    this.grok_focus.focus(window);
+                                }
                                 cx.notify();
                             }),
                         )
                         .on_mouse_down(
                             MouseButton::Right,
-                            cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
                                 this.menu_open.clear();
                                 this.gear_open = false;
                                 this.conn_ctx_menu = None;
                                 this.reverse_ctx_menu = None;
+                                if this.workspace == Workspace::Agent
+                                    && this.tool.is_empty()
+                                    && this.grok_accepts_keys()
+                                {
+                                    this.grok_focus.focus(window);
+                                }
                                 cx.notify();
                             }),
                         ),
@@ -5732,42 +5914,14 @@ fn terminal_screen(session: &GrokTermSession) -> Vec<(String, bool)> {
 
 fn pty_bytes(key: &gpui::Keystroke) -> Option<Vec<u8>> {
     let mods = key.modifiers;
-    let name = key.key.as_str();
-    if (mods.control || mods.platform) && !mods.alt && name.len() == 1 {
-        let ch = name.as_bytes()[0].to_ascii_uppercase();
-        if ch.is_ascii_uppercase() {
-            let b = ch.wrapping_sub(b'@');
-            if (1..=26).contains(&b) {
-                return Some(vec![b]);
-            }
-        }
-    }
-    match name {
-        "enter" | "return" => Some(vec![b'\r']),
-        "tab" => Some(if mods.shift {
-            b"\x1b[Z".to_vec()
-        } else {
-            vec![b'\t']
-        }),
-        "backspace" => Some(vec![0x7f]),
-        "escape" => Some(vec![0x1b]),
-        "up" => Some(b"\x1b[A".to_vec()),
-        "down" => Some(b"\x1b[B".to_vec()),
-        "right" => Some(b"\x1b[C".to_vec()),
-        "left" => Some(b"\x1b[D".to_vec()),
-        "home" => Some(b"\x1b[H".to_vec()),
-        "end" => Some(b"\x1b[F".to_vec()),
-        "pageup" => Some(b"\x1b[5~".to_vec()),
-        "pagedown" => Some(b"\x1b[6~".to_vec()),
-        "delete" => Some(b"\x1b[3~".to_vec()),
-        _ => key.key_char.as_ref().and_then(|ch| {
-            if mods.control || mods.platform || mods.alt {
-                None
-            } else {
-                Some(ch.as_bytes().to_vec())
-            }
-        }),
-    }
+    crate::grok_term::encode_gpui_key(
+        key.key.as_str(),
+        key.key_char.as_deref(),
+        mods.control,
+        mods.alt,
+        mods.shift,
+        mods.platform,
+    )
 }
 
 fn dialog_name(dialog: Dialog) -> &'static str {
@@ -6026,5 +6180,38 @@ mod tests {
                 st.status
             );
         }
+    }
+
+    #[test]
+    fn pty_bytes_forwards_gpui_keystroke_space_and_terminal_chords() {
+        let ks = |key: &str, key_char: Option<&str>, mods: gpui::Modifiers| gpui::Keystroke {
+            modifiers: mods,
+            key: key.to_string(),
+            key_char: key_char.map(str::to_string),
+        };
+        assert_eq!(
+            super::pty_bytes(&ks("space", None, gpui::Modifiers::default())),
+            Some(vec![b' '])
+        );
+        assert_eq!(
+            super::pty_bytes(&ks("space", None, gpui::Modifiers::control())),
+            Some(vec![0x00])
+        );
+        assert_eq!(
+            super::pty_bytes(&ks("space", None, gpui::Modifiers::alt())),
+            Some(vec![0x1b, b' '])
+        );
+        assert_eq!(
+            super::pty_bytes(&ks("enter", None, gpui::Modifiers::shift())),
+            Some(b"\x1b\r".to_vec())
+        );
+        assert_eq!(
+            super::pty_bytes(&ks("left", None, gpui::Modifiers::control())),
+            Some(b"\x1b[1;5D".to_vec())
+        );
+        assert_eq!(
+            super::pty_bytes(&ks("v", None, gpui::Modifiers::alt())),
+            Some(b"\x1bv".to_vec())
+        );
     }
 }

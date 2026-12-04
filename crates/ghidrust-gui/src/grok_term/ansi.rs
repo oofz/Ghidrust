@@ -233,6 +233,8 @@ pub struct TerminalGrid {
     pub cursor_col: usize,
     pub cursor_row: usize,
     pub cursor_visible: bool,
+    /// True when the child enabled DECSET 2004 (bracketed paste mode).
+    pub bracketed_paste: bool,
     attr: CellAttr,
     scroll_top: usize,
     scroll_bottom: usize,
@@ -305,6 +307,7 @@ impl TerminalGrid {
             cursor_col: 0,
             cursor_row: 0,
             cursor_visible: true,
+            bracketed_paste: false,
             attr: CellAttr::default(),
             scroll_top: 0,
             scroll_bottom: rows - 1,
@@ -629,6 +632,7 @@ impl TerminalGrid {
                         match *m {
                             25 => self.cursor_visible = true,
                             1049 | 47 | 1047 => self.enter_alt(),
+                            2004 => self.bracketed_paste = true,
                             _ => {}
                         }
                     }
@@ -638,6 +642,7 @@ impl TerminalGrid {
                         match *m {
                             25 => self.cursor_visible = false,
                             1049 | 47 | 1047 => self.leave_alt(),
+                            2004 => self.bracketed_paste = false,
                             _ => {}
                         }
                     }
@@ -1017,5 +1022,15 @@ mod tests {
         let line: String = (0..20).map(|c| g.cell(c, 0).ch).collect();
         assert!(line.starts_with("Responding"));
         assert!(!line.contains('W'));
+    }
+
+    #[test]
+    fn bracketed_paste_mode_toggles_via_decset_2004() {
+        let mut g = TerminalGrid::new(20, 4);
+        assert!(!g.bracketed_paste);
+        g.feed_bytes(b"\x1b[?2004h");
+        assert!(g.bracketed_paste);
+        g.feed_bytes(b"\x1b[?2004l");
+        assert!(!g.bracketed_paste);
     }
 }

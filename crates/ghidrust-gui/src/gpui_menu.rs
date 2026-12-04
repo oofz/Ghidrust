@@ -746,6 +746,9 @@ impl Shell {
         let status = crate::gpui_click::terminal_copy_text(text.as_deref());
         if let Some(text) = text {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            if let Some(session) = &mut self.grok {
+                session.clear_selection();
+            }
         }
         self.note(status);
     }

@@ -12,23 +12,17 @@ use gpui::{div, prelude::*, px, rgb, Context, MouseButton, MouseUpEvent, SharedS
 
 impl Shell {
     pub(super) fn type_line(&mut self, key: &gpui::Keystroke) {
-        let name = key.key.as_str();
-        if name == "backspace" {
-            self.line.pop();
-            return;
-        }
-        if name == "escape" {
-            self.capture_line = false;
-            return;
-        }
-        if name == "enter" || name == "return" || key.modifiers.control || key.modifiers.platform {
-            return;
-        }
-        if let Some(ch) = &key.key_char {
-            if !key.modifiers.alt {
-                self.line.push_str(ch);
-            }
-        }
+        let mods = key.modifiers;
+        crate::gpui_actions::apply_line_key(
+            &mut self.line,
+            &mut self.capture_line,
+            key.key.as_str(),
+            key.key_char.as_deref(),
+            mods.control,
+            mods.alt,
+            mods.shift,
+            mods.platform,
+        );
     }
 
     pub(super) fn submit_captured_line(&mut self) {
