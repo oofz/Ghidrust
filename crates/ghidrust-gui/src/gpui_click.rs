@@ -6259,11 +6259,19 @@ mod tests {
         perform("gpu.probe", &mut st);
         let backend = st.gpu_backend.as_ref().expect("gpu backend probed");
         assert!(!backend.summary.is_empty());
-        assert!(
-            st.status.contains("Detected device:") || st.status.contains("CPU fallback"),
-            "unexpected probe status: {}",
-            st.status
-        );
+        if backend.hardware_gpu {
+            assert!(
+                st.status.starts_with("GPU: ") || st.status.contains("Detected device:"),
+                "unexpected hardware GPU probe status: {}",
+                st.status
+            );
+        } else {
+            assert!(
+                st.status.contains("CPU fallback"),
+                "unexpected CPU fallback probe status: {}",
+                st.status
+            );
+        }
 
         // 2. Single-function GPU chip (`reverse.decomp.gpu`) in headless mode
         perform("reverse.decomp.gpu", &mut st);
