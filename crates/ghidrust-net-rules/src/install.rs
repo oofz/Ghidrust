@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_ET_VERSION: &str = "7.0.3";
 pub const ET_OPEN_BASE: &str = "https://rules.emergingthreats.net/open";
+pub const EMBEDDED_MINI_ET_ARCHIVE: &[u8] = include_bytes!("../../../fixtures/et-open-mini.tar.gz");
+pub const EMBEDDED_MINI_ET_MD5: &[u8] = include_bytes!("../../../fixtures/et-open-mini.tar.gz.md5");
+pub const EMBEDDED_MINIMAL_RULES: &str = include_str!("../../../rules/ghidrust-minimal.rules");
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InstallOpts {
@@ -91,10 +94,16 @@ pub fn set_active_pack(path: &Path, version: &str) -> Result<(), String> {
 }
 
 pub fn bundled_minimal_rules() -> PathBuf {
-    let cands = [
-        PathBuf::from("rules/ghidrust-minimal.rules"),
+    let mut cands = Vec::with_capacity(3);
+    cands.push(PathBuf::from("rules/ghidrust-minimal.rules"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("rules").join("ghidrust-minimal.rules"));
+        }
+    }
+    cands.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rules/ghidrust-minimal.rules"),
-    ];
+    );
     for c in cands {
         if c.is_file() {
             return c;
@@ -103,64 +112,90 @@ pub fn bundled_minimal_rules() -> PathBuf {
     PathBuf::from("rules/ghidrust-minimal.rules")
 }
 
+pub(crate) fn load_vars_for_path(path: &Path) -> crate::parse::Vars {
+    let mut candidates = Vec::new();
+    if path.is_dir() {
+        candidates.push(path.join("ghidrust.vars"));
+        if let Some(parent) = path.parent() {
+            candidates.push(parent.join("ghidrust.vars"));
+            if let Some(grandparent) = parent.parent() {
+                candidates.push(grandparent.join("ghidrust.vars"));
+            }
+        }
+    } else if let Some(parent) = path.parent() {
+        candidates.push(parent.join("ghidrust.vars"));
+        if let Some(grandparent) = parent.parent() {
+            candidates.push(grandparent.join("ghidrust.vars"));
+        }
+    }
+    let root = user_rules_root();
+    if path.starts_with(&root) {
+        candidates.push(root.join("ghidrust.vars"));
+    }
+    for vp in candidates {
+        if vp.is_file() {
+            return crate::parse::load_vars_file(&vp);
+        }
+    }
+    crate::parse::default_vars()
+}
+
 /// Compile active ET pack (all `*.rules` in the dir) plus bundled minimal rules.
 pub fn load_active_ruleset() -> Result<CompiledRuleset, String> {
     let mut texts = Vec::new();
-    if let Some(p) = active_pack_path() {
+    let active = active_pack_path();
+    if let Some(p) = active.as_ref() {
         if p.is_dir() {
-            collect_rules_dir(&p, &mut texts)?;
+            collect_rules_dir(p, &mut texts)?;
         } else if p.is_file() {
-            texts.push(fs::read_to_string(&p).map_err(|e| e.to_string())?);
+            texts.push(fs::read_to_string(p).map_err(|e| e.to_string())?);
         }
     }
     let mini = bundled_minimal_rules();
     if mini.is_file() {
         texts.push(fs::read_to_string(&mini).map_err(|e| e.to_string())?);
+    } else if !EMBEDDED_MINIMAL_RULES.trim().is_empty() {
+        texts.push(EMBEDDED_MINIMAL_RULES.to_string());
     }
     if texts.is_empty() {
         return Err("no active rules pack".into());
     }
-    let vars = {
-        let pack = active_pack_path();
-        let vp = pack.as_ref().map(|p| {
-            if p.is_dir() {
-                p.join("ghidrust.vars")
+    let vars = match active.as_deref() {
+        Some(p) => load_vars_for_path(p),
+        None => {
+            let root_vars = user_rules_root().join("ghidrust.vars");
+            if root_vars.is_file() {
+                crate::parse::load_vars_file(&root_vars)
             } else {
-                p.parent()
-                    .unwrap_or(p)
-                    .join("ghidrust.vars")
+                crate::parse::default_vars()
             }
-        });
-        match vp {
-            Some(p) if p.is_file() => crate::parse::load_vars_file(&p),
-            _ => crate::parse::default_vars(),
         }
     };
     Ok(compile_rules_with(&texts.join("\n"), &vars))
 }
 
-fn collect_rules_dir(dir: &Path, texts: &mut Vec<String>) -> Result<(), String> {
-    let mut files: Vec<_> = fs::read_dir(dir)
-        .map_err(|e| e.to_string())?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension().and_then(|x| x.to_str()) == Some("rules")
-                || p.file_name().and_then(|x| x.to_str()) == Some("emerging-all.rules")
-        })
-        .collect();
+pub(crate) fn collect_rules_dir(dir: &Path, texts: &mut Vec<String>) -> Result<(), String> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let p = entry.path();
+        if p.is_dir() {
+            subdirs.push(p);
+        } else if p.is_file()
+            && (p.extension().and_then(|x| x.to_str()) == Some("rules")
+                || p.file_name().and_then(|x| x.to_str()) == Some("emerging-all.rules"))
+        {
+            files.push(p);
+        }
+    }
     files.sort();
     for p in files {
         texts.push(fs::read_to_string(&p).map_err(|e| e.to_string())?);
     }
-    // recurse one level (rules/ subdirectory in ET tarball)
-    if let Ok(rd) = fs::read_dir(dir) {
-        for e in rd.filter_map(|e| e.ok()) {
-            let p = e.path();
-            if p.is_dir() {
-                collect_rules_dir(&p, texts)?;
-            }
-        }
+    subdirs.sort();
+    for p in subdirs {
+        collect_rules_dir(&p, texts)?;
     }
     Ok(())
 }
@@ -202,8 +237,6 @@ pub fn install_et_open(opts: InstallOpts) -> Result<InstallReport, String> {
         .as_deref()
         .map(PathBuf::from)
         .unwrap_or_else(user_rules_root);
-    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let dest = root.join("et-open").join(&version);
 
     let archive_bytes = if let Some(p) = &opts.from_archive {
         fs::read(p).map_err(|e| format!("archive: {e}"))?
@@ -220,29 +253,54 @@ pub fn install_et_open(opts: InstallOpts) -> Result<InstallReport, String> {
         http_get(&url)?
     };
 
-    if let Some(p) = &opts.from_archive {
+    let md5_bytes = if let Some(p) = &opts.from_archive {
         let md5_path = PathBuf::from(format!("{p}.md5"));
         if md5_path.is_file() {
-            verify_md5(&archive_bytes, &md5_path)?;
+            Some(fs::read(&md5_path).map_err(|e| e.to_string())?)
+        } else {
+            None
         }
-    } else if opts.from_archive.is_none() {
+    } else {
         let url = opts.url.clone().unwrap_or_else(|| {
             format!("{ET_OPEN_BASE}/suricata-{version}/emerging.rules.tar.gz")
         });
         let md5_url = format!("{url}.md5");
         match http_get(&md5_url) {
-            Ok(sum) => verify_md5_bytes(&archive_bytes, &sum)?,
+            Ok(sum) => Some(sum),
             Err(e) => {
                 return Err(format!("md5 download failed (pack not activated): {e}"));
             }
         }
+    };
+
+    install_et_open_from_bytes(
+        &archive_bytes,
+        md5_bytes.as_deref(),
+        Some(&version),
+        Some(&root),
+    )
+}
+
+/// Install an ET Open `.tar.gz` pack directly from in-memory bytes (with optional MD5 verification).
+pub fn install_et_open_from_bytes(
+    archive_bytes: &[u8],
+    md5_bytes: Option<&[u8]>,
+    et_version: Option<&str>,
+    dest_root: Option<&Path>,
+) -> Result<InstallReport, String> {
+    if let Some(sum) = md5_bytes {
+        verify_md5_bytes(archive_bytes, sum)?;
     }
+    let version = et_version.unwrap_or(DEFAULT_ET_VERSION).to_string();
+    let root = dest_root.map(Path::to_path_buf).unwrap_or_else(user_rules_root);
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let dest = root.join("et-open").join(&version);
 
     if dest.exists() {
         let _ = fs::remove_dir_all(&dest);
     }
     fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    extract_tar_gz(&archive_bytes, &dest)?;
+    extract_tar_gz(archive_bytes, &dest)?;
 
     let mut texts = Vec::new();
     collect_rules_dir(&dest, &mut texts)?;
@@ -291,9 +349,14 @@ pub fn install_et_open(opts: InstallOpts) -> Result<InstallReport, String> {
     Ok(report)
 }
 
-fn verify_md5(bytes: &[u8], md5_path: &Path) -> Result<(), String> {
-    let sum = fs::read(md5_path).map_err(|e| e.to_string())?;
-    verify_md5_bytes(bytes, &sum)
+/// Install the in-binary embedded mini ET Open pack so standalone binaries work without `fixtures/`.
+pub fn install_et_open_mini_embedded(dest_root: Option<&Path>) -> Result<InstallReport, String> {
+    install_et_open_from_bytes(
+        EMBEDDED_MINI_ET_ARCHIVE,
+        Some(EMBEDDED_MINI_ET_MD5),
+        Some("mini"),
+        dest_root,
+    )
 }
 
 fn verify_md5_bytes(bytes: &[u8], sum_file: &[u8]) -> Result<(), String> {
@@ -489,5 +552,28 @@ alert tcp any any -> any any (msg:"ET TEST flowbits"; content:"X"; flowbits:set,
         assert!(err.contains("hash mismatch"), "{err}");
         assert!(!dest.join("et-open").join("bad").join("import-report.json").is_file());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embedded_mini_install_then_load_rule_pack_on_dir_succeeds() {
+        let dest = std::env::temp_dir().join(format!(
+            "et-embedded-mini-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let rep = install_et_open_mini_embedded(Some(&dest)).expect("embedded mini install");
+        assert!(rep.ok);
+        assert_eq!(rep.loaded, 5, "{:?}", rep.skip_reasons);
+        assert_eq!(rep.skipped, 1);
+        let pack_dir = Path::new(&rep.path);
+        assert!(pack_dir.is_dir(), "expected pack directory: {}", rep.path);
+        let compiled = crate::parse::load_rule_pack(pack_dir)
+            .expect("load_rule_pack must accept extracted pack directory");
+        assert_eq!(compiled.rules.len(), rep.loaded);
+        assert_eq!(compiled.skipped.len(), rep.skipped);
+        let _ = fs::remove_dir_all(&dest);
     }
 }

@@ -3925,6 +3925,11 @@ impl Shell {
         if let Some(ok) = self.network.rules_check_ok {
             rows.push(text_line(if ok { "Rules check OK" } else { "Rules check failed" }, ink));
         }
+        if self.network.rules_check_ok == Some(true) && !self.network.status.is_empty() {
+            rows.push(support(self.network.status.clone(), ink));
+        } else if let Some(err) = self.network.last_error.clone() {
+            rows.push(support(err, ink));
+        }
         for warning in self.network.rules_warnings.iter().take(20).cloned() {
             rows.push(text_line(warning, ink));
         }

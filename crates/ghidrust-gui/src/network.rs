@@ -22,7 +22,8 @@ use ghidrust_net_detect::{
 };
 use ghidrust_net_parse::extract_pivots;
 use ghidrust_net_rules::{
-    install_et_open, load_active_ruleset, load_rule_pack, CompiledRuleset, InstallOpts, Rule,
+    install_et_open, install_et_open_mini_embedded, load_active_ruleset, load_rule_pack,
+    CompiledRuleset, InstallOpts, Rule,
 };
 use ghidrust_net_schema::{
     Alert, AttributedFlow, CaptureSessionInfo, ClosedLoopConfig, Confidence, ConnectionView,
@@ -439,10 +440,16 @@ fn network_v_grip(ui: &mut Ui, dens: &ThemeDensity, footer_h: &mut f32) {
 }
 
 fn mini_et_archive() -> Option<PathBuf> {
-    let candidates = [
-        PathBuf::from("fixtures/et-open-mini.tar.gz"),
+    let mut candidates = Vec::with_capacity(3);
+    candidates.push(PathBuf::from("fixtures/et-open-mini.tar.gz"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("fixtures").join("et-open-mini.tar.gz"));
+        }
+    }
+    candidates.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/et-open-mini.tar.gz"),
-    ];
+    );
     for c in candidates {
         if c.is_file() {
             return Some(c);
@@ -452,14 +459,23 @@ fn mini_et_archive() -> Option<PathBuf> {
 }
 
 fn default_rules_path() -> String {
-    let candidates = [
-        PathBuf::from("rules/ghidrust-minimal.rules"),
+    let mut candidates = Vec::with_capacity(3);
+    candidates.push(PathBuf::from("rules/ghidrust-minimal.rules"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("rules").join("ghidrust-minimal.rules"));
+        }
+    }
+    candidates.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rules/ghidrust-minimal.rules"),
-    ];
+    );
     for c in candidates {
         if c.is_file() {
             return c.display().to_string();
         }
+    }
+    if let Some(active) = ghidrust_net_rules::active_pack_path() {
+        return active.display().to_string();
     }
     "rules/ghidrust-minimal.rules".into()
 }
@@ -1485,30 +1501,63 @@ impl NetworkState {
         archive: &Path,
     ) -> Result<ghidrust_net_rules::InstallReport, String> {
         let dest = ghidrust_net_rules::user_rules_root();
-        let rep = install_et_open(InstallOpts {
+        let rep = match install_et_open(InstallOpts {
             from_archive: Some(archive.display().to_string()),
             dest_root: Some(dest.display().to_string()),
             et_version: Some("mini".into()),
             ..Default::default()
-        })?;
+        }) {
+            Ok(rep) => rep,
+            Err(err) => {
+                self.rules_check_ok = None;
+                self.last_error = Some(err.clone());
+                return Err(err);
+            }
+        };
         self.apply_et_report(&rep);
         Ok(rep)
     }
 
-    /// Bundled mini ET Open (offline). Same pack the CLI `et_open` test uses.
+    /// Install the mini ET Open pack from the in-binary embedded archive (no `fixtures/` needed).
+    pub fn install_et_open_from_embedded_mini(
+        &mut self,
+    ) -> Result<ghidrust_net_rules::InstallReport, String> {
+        let dest = ghidrust_net_rules::user_rules_root();
+        let rep = match install_et_open_mini_embedded(Some(&dest)) {
+            Ok(rep) => rep,
+            Err(err) => {
+                self.rules_check_ok = None;
+                self.last_error = Some(err.clone());
+                return Err(err);
+            }
+        };
+        self.apply_et_report(&rep);
+        Ok(rep)
+    }
+
+    /// Bundled mini ET Open (offline). Uses an on-disk fixture archive when present,
+    /// otherwise extracts the in-binary embedded mini ET Open archive so standalone
+    /// release binaries work without a checkout or `fixtures/` directory.
     pub fn install_et_open_mini(&mut self) -> Result<ghidrust_net_rules::InstallReport, String> {
-        let arch = mini_et_archive().ok_or_else(|| {
-            "fixtures/et-open-mini.tar.gz not found — run from the repo or use Download".to_string()
-        })?;
-        self.install_et_open_from_archive(&arch)
+        if let Some(arch) = mini_et_archive() {
+            return self.install_et_open_from_archive(&arch);
+        }
+        self.install_et_open_from_embedded_mini()
     }
 
     pub fn install_et_open_online(&mut self) -> Result<ghidrust_net_rules::InstallReport, String> {
         let dest = ghidrust_net_rules::user_rules_root();
-        let rep = install_et_open(InstallOpts {
+        let rep = match install_et_open(InstallOpts {
             dest_root: Some(dest.display().to_string()),
             ..Default::default()
-        })?;
+        }) {
+            Ok(rep) => rep,
+            Err(err) => {
+                self.rules_check_ok = None;
+                self.last_error = Some(err.clone());
+                return Err(err);
+            }
+        };
         self.apply_et_report(&rep);
         Ok(rep)
     }
@@ -1516,28 +1565,73 @@ impl NetworkState {
     fn apply_et_report(&mut self, rep: &ghidrust_net_rules::InstallReport) {
         self.rules_path = rep.path.clone();
         self.rules_warnings = rep.skip_reasons.clone();
-        self.rules_check_ok = Some(rep.ok);
-        self.status = format!(
-            "ET Open {} loaded={} skipped={}",
-            rep.version, rep.loaded, rep.skipped
-        );
         self.last_error = rep.error.clone();
-        self.ruleset = load_active_ruleset().ok();
+        if !rep.ok {
+            self.rules_check_ok = Some(false);
+            self.ruleset = None;
+            self.status = format!(
+                "ET Open {} failed (loaded={} skipped={})",
+                rep.version, rep.loaded, rep.skipped
+            );
+            return;
+        }
+        match load_rule_pack(Path::new(&rep.path)) {
+            Ok(pack) => {
+                let loaded = pack.rules.len();
+                let skipped = pack.skipped.len();
+                self.rules_check_ok = Some(true);
+                self.last_error = None;
+                self.ruleset = load_active_ruleset().ok().or(Some(pack));
+                self.status = format!(
+                    "ET Open {} loaded={} skipped={} (checked)",
+                    rep.version, loaded, skipped
+                );
+            }
+            Err(e) => {
+                self.rules_check_ok = Some(false);
+                self.ruleset = None;
+                self.last_error = Some(e.to_string());
+                self.status = format!("ET Open {} check failed", rep.version);
+            }
+        }
     }
 
     pub fn check_rules(&mut self) {
         self.last_error = None;
-        match load_rule_pack(Path::new(&self.rules_path)) {
+        let path = Path::new(&self.rules_path);
+        match load_rule_pack(path) {
             Ok(rs) => {
+                let loaded = rs.rules.len();
+                let skipped = rs.skipped.len();
                 self.rules_warnings = rs.warnings.clone();
                 self.rules_check_ok = Some(true);
                 self.ruleset = Some(rs);
-                self.status = format!(
-                    "Rules ok ({})",
-                    self.ruleset.as_ref().map(|r| r.rules.len()).unwrap_or(0)
-                );
+                self.status = if skipped > 0 {
+                    format!("Rules ok ({loaded} loaded, {skipped} skipped)")
+                } else {
+                    format!("Rules ok ({loaded})")
+                };
             }
             Err(e) => {
+                if matches!(
+                    self.rules_path.trim(),
+                    "rules/ghidrust-minimal.rules" | "rules\\ghidrust-minimal.rules"
+                ) && !path.exists()
+                {
+                    if let Ok(rs) = load_active_ruleset() {
+                        let loaded = rs.rules.len();
+                        let skipped = rs.skipped.len();
+                        self.rules_warnings = rs.warnings.clone();
+                        self.rules_check_ok = Some(true);
+                        self.ruleset = Some(rs);
+                        self.status = if skipped > 0 {
+                            format!("Rules ok ({loaded} loaded, {skipped} skipped, bundled minimal)")
+                        } else {
+                            format!("Rules ok ({loaded}, bundled minimal)")
+                        };
+                        return;
+                    }
+                }
                 self.rules_check_ok = Some(false);
                 self.ruleset = None;
                 self.last_error = Some(e.to_string());
@@ -4040,8 +4134,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    static RULES_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn download_et_open_button_is_wired_to_install() {
+        let _guard = RULES_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let src = include_str!("network.rs");
         assert!(src.contains("Download / update ET Open"));
         assert!(src.contains("install_et_open_online"));
@@ -4480,13 +4577,100 @@ mod tests {
 
     #[test]
     fn install_mini_et_open_offline() {
+        let _guard = RULES_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = NetworkState::default();
-        let dest = std::env::temp_dir().join(format!("gui-mini-et-{}", std::process::id()));
+        let dest = std::env::temp_dir().join(format!(
+            "gui-mini-et-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let _ = std::fs::create_dir_all(&dest);
         std::env::set_var("GHIDRUST_RULES_DIR", dest.display().to_string());
         let rep = st.install_et_open_mini().expect("mini et");
         assert!(rep.loaded >= 1, "{rep:?}");
+        assert_eq!(st.rules_check_ok, Some(true));
+        assert!(st.last_error.is_none(), "{:?}", st.last_error);
         std::env::remove_var("GHIDRUST_RULES_DIR");
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn install_mini_et_open_then_check_rules_succeeds() {
+        let _guard = RULES_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = NetworkState::default();
+        let dest = std::env::temp_dir().join(format!(
+            "gui-mini-et-check-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dest);
+        std::env::set_var("GHIDRUST_RULES_DIR", dest.display().to_string());
+
+        let rep = st.install_et_open_mini().expect("install mini ET Open");
+        assert!(rep.ok);
+        assert_eq!(rep.loaded, 5, "{rep:?}");
+        assert!(Path::new(&st.rules_path).is_dir(), "rules_path should be pack dir: {}", st.rules_path);
+        assert_eq!(st.rules_check_ok, Some(true));
+        assert!(st.last_error.is_none(), "{:?}", st.last_error);
+
+        st.check_rules();
+        assert_eq!(st.rules_check_ok, Some(true), "check_rules failed on installed pack dir: {:?}", st.last_error);
+        assert!(st.last_error.is_none(), "{:?}", st.last_error);
+        assert_eq!(st.ruleset.as_ref().map(|r| r.rules.len()), Some(5));
+
+        std::env::remove_var("GHIDRUST_RULES_DIR");
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn install_embedded_mini_et_open_then_check_rules_succeeds() {
+        let _guard = RULES_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = NetworkState::default();
+        let dest = std::env::temp_dir().join(format!(
+            "gui-embedded-mini-et-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dest);
+        std::env::set_var("GHIDRUST_RULES_DIR", dest.display().to_string());
+
+        let rep = st
+            .install_et_open_from_embedded_mini()
+            .expect("embedded mini ET Open install");
+        assert!(rep.ok);
+        assert_eq!(rep.loaded, 5, "{rep:?}");
+        assert_eq!(st.rules_check_ok, Some(true));
+        assert!(st.last_error.is_none(), "{:?}", st.last_error);
+
+        st.check_rules();
+        assert_eq!(st.rules_check_ok, Some(true), "{:?}", st.last_error);
+        assert!(st.last_error.is_none(), "{:?}", st.last_error);
+        assert_eq!(st.ruleset.as_ref().map(|r| r.rules.len()), Some(5));
+
+        std::env::remove_var("GHIDRUST_RULES_DIR");
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn install_et_open_failure_clears_stale_rules_check_flag() {
+        let _guard = RULES_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = NetworkState::default();
+        st.rules_check_ok = Some(false);
+        let err = st
+            .install_et_open_from_archive(Path::new("Z:\\definitely\\missing\\et.tar.gz"))
+            .unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(st.rules_check_ok, None, "stale rules_check_ok must be cleared on install error");
+        assert_eq!(st.last_error.as_deref(), Some(err.as_str()));
     }
 
     #[test]
