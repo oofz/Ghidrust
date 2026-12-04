@@ -148,6 +148,8 @@ struct Shell {
     goto_buf: String,
     analyze_on: Vec<(String, bool)>,
     analyze_summary: String,
+    analysis_gpu: bool,
+    analysis_gpu_batch_after: bool,
     network: NetworkState,
     defend_synced: bool,
     debugger: DebuggerState,
@@ -310,6 +312,8 @@ impl Shell {
             goto_buf: String::new(),
             analyze_on: Vec::new(),
             analyze_summary: String::new(),
+            analysis_gpu: false,
+            analysis_gpu_batch_after: false,
             network: NetworkState::default(),
             defend_synced: false,
             debugger: DebuggerState::default(),
@@ -515,17 +519,6 @@ impl Shell {
                 self.decomp_job = None;
             }
         }
-    }
-
-    pub(super) fn request_decompile_current(&mut self, force: bool) {
-        let Some(va) = self
-            .listing_va
-            .or_else(|| self.program.as_ref().and_then(|p| p.entry))
-            .or_else(|| self.program.as_ref().map(|p| p.image_base))
-        else {
-            return;
-        };
-        self.request_decompile(va, self.decomp_engine, force);
     }
 
     /// Non-blocking Reverse cache check: never scans strings on the UI thread.
@@ -814,7 +807,8 @@ impl Shell {
             analysis_index: snap.as_ref().map(|s| s.current_stage_index).unwrap_or(0),
             analysis_finished: snap.as_ref().map(|s| s.completed_stages).unwrap_or(0),
             analysis_file: snap.as_ref().map(|s| s.file_label.clone()).unwrap_or_default(),
-            analysis_gpu: snap.as_ref().map(|s| s.use_gpu).unwrap_or(false),
+            analysis_gpu: self.analysis_gpu,
+            analysis_gpu_batch_after: self.analysis_gpu_batch_after,
             analysis_elapsed_secs: snap.as_ref().map(|s| s.elapsed_secs()).unwrap_or(0.0),
             analysis_live_functions: snap.as_ref().map(|s| s.functions_found).unwrap_or(0),
             analysis_live_strings: snap.as_ref().map(|s| s.strings_found).unwrap_or(0),
@@ -892,6 +886,8 @@ impl Shell {
         self.search_case = st.search_case;
         self.goto_buf = st.goto_buf;
         self.analyze_on = st.analyze_on;
+        self.analysis_gpu = st.analysis_gpu;
+        self.analysis_gpu_batch_after = st.analysis_gpu_batch_after;
         self.recipe = st.recipe;
         self.decrypt = st.decrypt;
         self.binary_path = st.binary_path;
@@ -968,15 +964,13 @@ impl Shell {
         if st.workspace == "Settings" && status_now.starts_with("Ghidrust ") {
             self.settings_page = "About".into();
         }
-        self.dispatch_pending_jobs(pending_jobs);
-        let autodecomp = self.program.is_some()
-            && self.workspace == Workspace::Reverse
-            && self.decomp.is_none()
-            && self.decomp_job.is_none()
-            && !crate::gpui_layout::is_inspector(&self.tool);
-        if autodecomp {
-            self.request_decompile_current(false);
+        if pending_jobs
+            .iter()
+            .any(|req| matches!(req, crate::gpui_jobs::PendingJobRequest::Decompile { .. }))
+        {
+            self.bottom_focus = false;
         }
+        self.dispatch_pending_jobs(pending_jobs);
         let status = self.status.clone();
         self.push_console(&status);
     }
@@ -990,8 +984,15 @@ impl Shell {
                     use_gpu,
                     mark_analyzed,
                     focus_left_tab,
+                    gpu_batch_after,
                 } => {
-                    self.start_analysis_job(names, use_gpu, mark_analyzed, focus_left_tab);
+                    self.start_analysis_job(
+                        names,
+                        use_gpu,
+                        mark_analyzed,
+                        focus_left_tab,
+                        gpu_batch_after,
+                    );
                 }
                 PendingJobRequest::CancelAnalysis => {
                     if let Some(job) = self.analysis_job.as_mut() {
@@ -1022,7 +1023,7 @@ impl Shell {
                 }
                 PendingJobRequest::LoadProjectFile {
                     file_id,
-                    auto_analyze,
+                    post_action,
                 } => {
                     let Some(project) = self.project.clone() else {
                         self.note("Open a project first");
@@ -1040,7 +1041,7 @@ impl Shell {
                         crate::gpui_jobs::LoadKind::ProjectFile {
                             project,
                             file_id,
-                            auto_analyze,
+                            post_action,
                         },
                     );
                 }
@@ -1204,6 +1205,7 @@ impl Shell {
         use_gpu: bool,
         mark_analyzed: bool,
         focus_left_tab: Option<String>,
+        gpu_batch_after: bool,
     ) {
         if self.analysis_job.is_some() {
             self.note("Analysis already running — click Cancel to stop");
@@ -1231,6 +1233,7 @@ impl Shell {
             use_gpu,
             mark_analyzed,
             focus_left_tab,
+            gpu_batch_after,
             focus_va: self.listing_va,
             decomp_engine: self.decomp_engine,
             project_save,
@@ -1261,7 +1264,13 @@ impl Shell {
             .into_iter()
             .map(|a| (a.name, a.default_enabled))
             .collect();
-        self.start_analysis_job(defaults, false, true, None);
+        self.start_analysis_job(
+            defaults,
+            self.analysis_gpu,
+            true,
+            None,
+            self.analysis_gpu_batch_after,
+        );
     }
 
     fn start_load_job(&mut self, label: String, kind: crate::gpui_jobs::LoadKind) {
@@ -1331,7 +1340,7 @@ impl Shell {
                         binary_path,
                         updated_project,
                         has_saved_analysis,
-                        auto_analyze_after,
+                        post_action,
                         source_label,
                         imported,
                         run_decomp,
@@ -1383,7 +1392,7 @@ impl Shell {
                                 format!("Imported & loaded {name} with saved analysis")
                             } else {
                                 format!(
-                                    "Imported & loaded {name} — click Auto Analyze to discover functions"
+                                    "Imported & loaded {name} — click Choose Analyzers or Quick Auto Analyze"
                                 )
                             }
                         } else if !source_label.is_empty() {
@@ -1392,14 +1401,42 @@ impl Shell {
                             } else {
                                 format!("Loaded {name} from {source_label} in Reverse")
                             }
+                        } else if post_action == crate::gpui_jobs::PostLoadAction::OpenAnalyzeDialog
+                        {
+                            format!(
+                                "Loaded {name} — configure analyzers & GPU options, then click Run Analysis"
+                            )
+                        } else if post_action == crate::gpui_jobs::PostLoadAction::GpuBatchDecompile
+                        {
+                            format!("Loaded {name} — starting GPU Batch Decompile…")
                         } else if has_saved_analysis {
                             format!("Loaded {name} with saved analysis")
                         } else {
-                            format!("Loaded {name} — not analyzed yet (click Auto Analyze)")
+                            format!(
+                                "Loaded {name} — not analyzed yet (click Choose Analyzers or Quick Auto Analyze)"
+                            )
                         };
                         self.note(status);
-                        if auto_analyze_after && !has_saved_analysis {
-                            self.start_default_analysis_job();
+                        match post_action {
+                            crate::gpui_jobs::PostLoadAction::None => {}
+                            crate::gpui_jobs::PostLoadAction::AutoAnalyze => {
+                                if !has_saved_analysis {
+                                    self.start_default_analysis_job();
+                                }
+                            }
+                            crate::gpui_jobs::PostLoadAction::OpenAnalyzeDialog => {
+                                if self.analyze_on.is_empty() {
+                                    self.analyze_on = ghidrust_core::analyzer_catalog()
+                                        .into_iter()
+                                        .map(|info| (info.name, info.default_enabled))
+                                        .collect();
+                                }
+                                self.dialog = Some(Dialog::Analyze);
+                            }
+                            crate::gpui_jobs::PostLoadAction::GpuBatchDecompile => {
+                                self.dialog = Some(Dialog::Gpu);
+                                self.start_gpu_batch_job(256, None);
+                            }
                         }
                     }
                     crate::gpui_jobs::LoadMsg::Cancelled { job_id } => {
@@ -1529,6 +1566,7 @@ impl Shell {
                     let label = active.snapshot.file_label.clone();
                     let mark_analyzed = active.snapshot.mark_analyzed;
                     let focus_left_tab = active.snapshot.focus_left_tab.clone();
+                    let gpu_batch_after = active.snapshot.gpu_batch_after;
                     self.analysis_job = None;
 
                     // Preserve any edits made by the user on the UI thread while analyzing.
@@ -1591,6 +1629,10 @@ impl Shell {
                     self.note(banner);
                     if self.workspace == Workspace::Project {
                         self.workspace = Workspace::Reverse;
+                    }
+                    if gpu_batch_after {
+                        self.dialog = Some(Dialog::Gpu);
+                        self.start_gpu_batch_job(256, None);
                     }
                 }
                 crate::gpui_jobs::AnalysisMsg::Cancelled {
@@ -4366,6 +4408,7 @@ impl Shell {
     }
 
     fn dialog_view(&mut self, dialog: Dialog, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let mut pinned = Vec::new();
         let mut rows = Vec::new();
         let mut actions = vec![text_action(
             "dlg-close",
@@ -4443,32 +4486,253 @@ impl Shell {
                 }
             }
             Dialog::Analyze => {
-                rows.push(support(
-                    "Default analyzers start selected. Run does not start until this click.",
+                if self.analyze_on.is_empty() {
+                    self.analyze_on = ghidrust_core::analyzer_catalog()
+                        .into_iter()
+                        .map(|info| (info.name, info.default_enabled))
+                        .collect();
+                }
+                let backend = self.ensure_gpu_backend();
+                let gpu_summary = if backend.hardware_gpu {
+                    format!("{} ({})", backend.adapter, backend.api)
+                } else {
+                    "CPU fallback".to_string()
+                };
+                let loading_info = self
+                    .load_job
+                    .as_ref()
+                    .map(|j| (j.label.clone(), j.started_at.elapsed().as_secs_f32()));
+                let active_name = self.program.as_ref().map(|p| p.name.clone());
+                let project_files: Vec<(String, String, bool)> = self
+                    .project
+                    .as_ref()
+                    .map(|project| {
+                        project
+                            .tree_rows()
+                            .files
+                            .into_iter()
+                            .map(|row| (row.id, row.display_name, row.has_saved_analysis))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                pinned.push(support(
+                    match &active_name {
+                        Some(name) => format!(
+                            "Target: {name} · Default analyzers start selected. Analysis does not start until you click Run Analysis."
+                        ),
+                        None => "Default analyzers start selected. Select a binary below, then click Run Analysis.".into(),
+                    },
                     ink,
                 ));
-                rows.push(
+
+                if let Some((load_label, load_secs)) = loading_info {
+                    pinned.push(
+                        div()
+                            .id("analyze-loading-banner")
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .w_full()
+                            .p(px(10.))
+                            .rounded(px(DESKTOP_RADIUS))
+                            .bg(rgb(ink.selected))
+                            .border_1()
+                            .border_color(rgb(ink.primary))
+                            .child(
+                                div()
+                                    .text_size(px(DESKTOP_LABEL))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(ink.on_selected))
+                                    .child(format!(
+                                        "Loading {load_label}… ({load_secs:.1}s) — this dialog stays open when ready."
+                                    )),
+                            )
+                            .child(frame::compact_action(
+                                "analyze-cancel-load",
+                                "Cancel Load",
+                                ink,
+                                false,
+                                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                    if let Some(job) = this.load_job.take() {
+                                        job.request_cancel();
+                                        this.note("Load cancelled");
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                            .into_any_element(),
+                    );
+                }
+
+                // Compact project binary selector when no binary is open yet
+                if active_name.is_none() {
+                    if !project_files.is_empty() {
+                        let mut file_pills = Vec::new();
+                        for (i, (file_id, display_name, has_saved)) in
+                            project_files.into_iter().enumerate()
+                        {
+                            let status_suffix = if has_saved { " (Analyzed)" } else { "" };
+                            file_pills.push(frame::compact_action(
+                                SharedString::from(format!("analyze-load-file-{i}")),
+                                format!("Load {display_name}{status_suffix}"),
+                                ink,
+                                false,
+                                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                                    this.act_line("analysis.dlg.load_file", file_id.clone());
+                                    cx.notify();
+                                }),
+                            ));
+                        }
+                        pinned.push(
+                            div()
+                                .id("analyze-project-picker")
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .w_full()
+                                .p(px(10.))
+                                .rounded(px(DESKTOP_RADIUS))
+                                .bg(rgb(ink.low))
+                                .border_1()
+                                .border_color(rgb(ink.warn))
+                                .child(
+                                    div()
+                                        .text_size(px(DESKTOP_LABEL))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(ink.on_surface))
+                                        .child("Select a project binary to analyze (keeps this dialog open):"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .children(file_pills),
+                                )
+                                .into_any_element(),
+                        );
+                    } else {
+                        pinned.push(
+                            div()
+                                .id("analyze-no-binary")
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .w_full()
+                                .p(px(10.))
+                                .rounded(px(DESKTOP_RADIUS))
+                                .bg(rgb(ink.warn_bg))
+                                .border_1()
+                                .border_color(rgb(ink.warn))
+                                .child(
+                                    div()
+                                        .text_size(px(DESKTOP_LABEL))
+                                        .text_color(rgb(ink.on_surface))
+                                        .child("No binary open yet — open a binary to run analysis."),
+                                )
+                                .child(frame::filled_compact(
+                                    "analyze-open-binary",
+                                    "Open Binary…",
+                                    ink,
+                                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                                        cx.defer_in(window, |this, _, cx| {
+                                            this.run_menu("file.open");
+                                            cx.notify();
+                                        });
+                                    }),
+                                ))
+                                .into_any_element(),
+                        );
+                    }
+                }
+
+                // GPU & Decompilation card right above analyzer checkboxes
+                let gpu_on = self.analysis_gpu;
+                let gpu_batch_after = self.analysis_gpu_batch_after;
+                let gpu_pill = if backend.hardware_gpu {
+                    frame::status_badge(gpu_summary, ink.ok_bg, ink.ok, true)
+                } else {
+                    frame::status_badge(gpu_summary, ink.selected, ink.on_selected, false)
+                };
+                pinned.push(
+                    div()
+                        .id("analyze-gpu-card")
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .w_full()
+                        .p(px(10.))
+                        .rounded(px(DESKTOP_RADIUS))
+                        .bg(rgb(ink.low))
+                        .border_1()
+                        .border_color(rgb(ink.outline))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(DESKTOP_LABEL))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(ink.on_surface))
+                                        .child("GPU & Decompilation"),
+                                )
+                                .child(gpu_pill),
+                        )
+                        .child(button(
+                            "analysis-dlg-gpu",
+                            format!(
+                                "{}  Use GPU acceleration for analyzers",
+                                if gpu_on { "[x]" } else { "[ ]" }
+                            ),
+                            ink,
+                            gpu_on,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("analysis.dlg.gpu");
+                                cx.notify();
+                            }),
+                        ))
+                        .child(button(
+                            "analysis-dlg-gpu-batch-after",
+                            format!(
+                                "{}  Run GPU Batch Decompile after analysis",
+                                if gpu_batch_after { "[x]" } else { "[ ]" }
+                            ),
+                            ink,
+                            gpu_batch_after,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("analysis.dlg.gpu_batch_after");
+                                cx.notify();
+                            }),
+                        ))
+                        .into_any_element(),
+                );
+
+                // Analyzer selection helpers (pinned above scrollable list)
+                pinned.push(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.))
                         .child(frame::compact_action(
                             "analysis-defaults",
-                            "Select defaults",
+                            "Defaults",
                             ink,
                             false,
                             cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                                this.analyze_on = ghidrust_core::analyzer_catalog()
-                                    .into_iter()
-                                    .map(|info| (info.name, info.default_enabled))
-                                    .collect();
-                                this.note("Default analyzers selected");
+                                this.act("analysis.dlg.defaults");
                                 cx.notify();
                             }),
                         ))
                         .child(frame::compact_action(
                             "analysis-all",
-                            "Select all",
+                            "All",
                             ink,
                             false,
                             cx.listener(|this, _: &MouseUpEvent, _, cx| {
@@ -4478,7 +4742,7 @@ impl Shell {
                         ))
                         .child(frame::compact_action(
                             "analysis-clear",
-                            "Clear all",
+                            "None",
                             ink,
                             false,
                             cx.listener(|this, _: &MouseUpEvent, _, cx| {
@@ -4512,7 +4776,7 @@ impl Shell {
                 }
                 actions.push(text_action(
                     "analyze-run",
-                    "Run",
+                    "Run Analysis",
                     ink,
                     true,
                     cx.listener(|this, _: &MouseUpEvent, _, cx| {
@@ -4607,10 +4871,15 @@ impl Shell {
                 ));
             }
             Dialog::Bookmark | Dialog::Equate | Dialog::Processor | Dialog::Decode | Dialog::Gpu | Dialog::ApplyType => {
-                self.fill_extra_dialog(dialog, &mut rows, ink, cx);
+                self.fill_extra_dialog(dialog, &mut pinned, &mut rows, ink, cx);
             }
         }
-        dialog_card(dialog_title(dialog), rows, actions, ink)
+        let card_w = if matches!(dialog, Dialog::Gpu | Dialog::Analyze) {
+            640.0
+        } else {
+            DESKTOP_DIALOG_W
+        };
+        dialog_card(dialog_title(dialog), card_w, pinned, rows, actions, ink)
     }
 
     fn status_text(&self) -> String {
@@ -5265,10 +5534,63 @@ impl gpui::Render for HoverTip {
 
 fn dialog_card(
     title: &str,
+    card_w: f32,
+    pinned: Vec<AnyElement>,
     body: Vec<AnyElement>,
     actions: Vec<AnyElement>,
     ink: Ink,
 ) -> AnyElement {
+    let mut card = div()
+        .id("dialog-card")
+        .flex()
+        .flex_col()
+        .w(px(card_w))
+        .max_h(px(640.))
+        .p(px(24.))
+        .gap(px(DESKTOP_INSET))
+        .rounded(px(DESKTOP_DIALOG_RADIUS))
+        .bg(rgb(ink.high))
+        .border_1()
+        .border_color(rgb(ink.outline))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(DESKTOP_TITLE))
+                .text_color(rgb(ink.on_surface))
+                .child(title.to_string()),
+        );
+    if !pinned.is_empty() {
+        card = card.child(
+            div()
+                .id("dialog-pinned")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(DESKTOP_SPACE))
+                .children(pinned),
+        );
+    }
+    if !body.is_empty() {
+        card = card.child(
+            div()
+                .id("dialog-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .gap(px(DESKTOP_SPACE))
+                .children(body),
+        );
+    }
+    card = card.child(
+        div()
+            .flex()
+            .flex_none()
+            .justify_end()
+            .gap(px(DESKTOP_SPACE))
+            .children(actions),
+    );
     div()
         .flex()
         .flex_1()
@@ -5277,43 +5599,7 @@ fn dialog_card(
         .justify_center()
         .bg(rgb(ink.surface))
         .p(px(DESKTOP_INSET))
-        .child(
-            div()
-                .id("dialog-card")
-                .flex()
-                .flex_col()
-                .w(px(DESKTOP_DIALOG_W))
-                .max_h(px(640.))
-                .p(px(24.))
-                .gap(px(DESKTOP_INSET))
-                .rounded(px(DESKTOP_DIALOG_RADIUS))
-                .bg(rgb(ink.high))
-                .border_1()
-                .border_color(rgb(ink.outline))
-                .child(
-                    div()
-                        .text_size(px(DESKTOP_TITLE))
-                        .text_color(rgb(ink.on_surface))
-                        .child(title.to_string()),
-                )
-                .child(
-                    div()
-                        .id("dialog-scroll")
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .overflow_y_scroll()
-                        .gap(px(DESKTOP_SPACE))
-                        .children(body),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(DESKTOP_SPACE))
-                        .children(actions),
-                ),
-        )
+        .child(card)
         .into_any_element()
 }
 
@@ -5704,7 +5990,13 @@ mod tests {
             "analysis.cancel",
             "search.cancel",
             "reverse.open_and_analyze",
+            "reverse.open_and_configure",
+            "reverse.open_and_gpu_decompile",
             "reverse.open_file",
+            "gpu.load_and_batch",
+            "analysis.dlg.gpu",
+            "analysis.dlg.gpu_batch_after",
+            "analysis.dlg.load_file",
             "reverse.tab.functions",
             "reverse.tab.strings",
             "reverse.tab.imports",

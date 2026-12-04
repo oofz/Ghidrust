@@ -101,6 +101,16 @@ impl PaneCacheBundle {
     }
 }
 
+/// Action to execute automatically on the UI thread once a background binary load completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PostLoadAction {
+    #[default]
+    None,
+    AutoAnalyze,
+    OpenAnalyzeDialog,
+    GpuBatchDecompile,
+}
+
 /// High-level background work requests emitted by `gpui_click::perform` when
 /// running inside the live GPUI window (`arm_os == true`).
 #[derive(Debug, Clone)]
@@ -112,6 +122,8 @@ pub(crate) enum PendingJobRequest {
         mark_analyzed: bool,
         /// Optional left tab to focus after completion (e.g. `"strings"`).
         focus_left_tab: Option<String>,
+        /// When true, automatically open `Dialog::Gpu` and start GPU Batch Decompile after completion.
+        gpu_batch_after: bool,
     },
     CancelAnalysis,
     LoadPath {
@@ -122,7 +134,7 @@ pub(crate) enum PendingJobRequest {
     },
     LoadProjectFile {
         file_id: String,
-        auto_analyze: bool,
+        post_action: PostLoadAction,
     },
     ImportProjectFiles {
         paths: Vec<PathBuf>,
@@ -170,6 +182,7 @@ pub(crate) struct AnalysisProgressSnapshot {
     pub use_gpu: bool,
     pub mark_analyzed: bool,
     pub focus_left_tab: Option<String>,
+    pub gpu_batch_after: bool,
     pub functions_found: usize,
     pub strings_found: usize,
     pub xrefs_found: usize,
@@ -299,6 +312,7 @@ pub(crate) struct AnalysisJobSpec {
     pub use_gpu: bool,
     pub mark_analyzed: bool,
     pub focus_left_tab: Option<String>,
+    pub gpu_batch_after: bool,
     pub focus_va: Option<u64>,
     pub decomp_engine: DecompEngine,
     pub project_save: Option<(Project, String, DecodeUiOpts)>,
@@ -333,6 +347,7 @@ impl AnalysisJobHandle {
         let use_gpu = spec.use_gpu;
         let mark_analyzed = spec.mark_analyzed;
         let focus_left_tab = spec.focus_left_tab.clone();
+        let gpu_batch_after = spec.gpu_batch_after;
 
         std::thread::Builder::new()
             .name("ghidrust-gpui-analysis".into())
@@ -353,6 +368,7 @@ impl AnalysisJobHandle {
                 use_gpu,
                 mark_analyzed,
                 focus_left_tab,
+                gpu_batch_after,
                 functions_found: initial_fn,
                 strings_found: 0,
                 xrefs_found: initial_xref,
@@ -596,7 +612,7 @@ pub(crate) enum LoadKind {
     ProjectFile {
         project: Project,
         file_id: String,
-        auto_analyze: bool,
+        post_action: PostLoadAction,
     },
     ImportProjectFiles {
         project: Project,
@@ -611,7 +627,7 @@ pub(crate) enum LoadMsg {
         binary_path: Option<PathBuf>,
         updated_project: Option<Project>,
         has_saved_analysis: bool,
-        auto_analyze_after: bool,
+        post_action: PostLoadAction,
         source_label: String,
         imported: bool,
         run_decomp: bool,
@@ -634,7 +650,7 @@ pub(crate) enum LoadMsg {
 pub(crate) struct LoadJobHandle {
     pub job_id: u64,
     pub label: String,
-    pub auto_analyze: bool,
+    pub post_action: PostLoadAction,
     pub started_at: Instant,
     pub cancel: Arc<AtomicBool>,
     pub rx: Receiver<LoadMsg>,
@@ -647,11 +663,16 @@ impl LoadJobHandle {
         kind: LoadKind,
         decomp_engine: DecompEngine,
     ) -> Result<Self, String> {
-        let auto_analyze = match &kind {
-            LoadKind::Path { auto_analyze, .. } | LoadKind::ProjectFile { auto_analyze, .. } => {
-                *auto_analyze
+        let post_action = match &kind {
+            LoadKind::Path { auto_analyze, .. } => {
+                if *auto_analyze {
+                    PostLoadAction::AutoAnalyze
+                } else {
+                    PostLoadAction::None
+                }
             }
-            LoadKind::ImportProjectFiles { .. } => false,
+            LoadKind::ProjectFile { post_action, .. } => *post_action,
+            LoadKind::ImportProjectFiles { .. } => PostLoadAction::None,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = Arc::clone(&cancel);
@@ -668,7 +689,7 @@ impl LoadJobHandle {
         Ok(Self {
             job_id,
             label,
-            auto_analyze,
+            post_action,
             started_at,
             cancel,
             rx,
@@ -714,7 +735,7 @@ fn run_load_worker(
             Option<PathBuf>,
             Option<Project>,
             bool,
-            bool,
+            PostLoadAction,
             String,
             bool,
             bool,
@@ -733,7 +754,11 @@ fn run_load_worker(
                     Some(path),
                     None,
                     false,
-                    auto_analyze,
+                    if auto_analyze {
+                        PostLoadAction::AutoAnalyze
+                    } else {
+                        PostLoadAction::None
+                    },
                     label,
                     false,
                     run_decomp,
@@ -743,7 +768,7 @@ fn run_load_worker(
         LoadKind::ProjectFile {
             mut project,
             file_id,
-            auto_analyze,
+            post_action,
         } => {
             if let Err(e) = project.set_active(&file_id) {
                 Err(format!("error: {e}"))
@@ -761,10 +786,10 @@ fn run_load_worker(
                         Some(bin),
                         Some(project),
                         saved.is_some(),
-                        auto_analyze,
+                        post_action,
                         String::new(),
                         false,
-                        true,
+                        false,
                     )),
                     Err(e) => Err(format!("error: {e}")),
                 }
@@ -810,10 +835,10 @@ fn run_load_worker(
                     Some(bin),
                     Some(project),
                     has_saved,
-                    false,
+                    PostLoadAction::None,
                     String::new(),
                     true,
-                    true,
+                    false,
                 )),
                 None => Err("Import cancelled".into()),
             }
@@ -831,7 +856,7 @@ fn run_load_worker(
             binary_path,
             updated_project,
             has_saved_analysis,
-            auto_analyze_after,
+            post_action,
             source_label,
             imported,
             run_decomp,
@@ -856,7 +881,7 @@ fn run_load_worker(
                 binary_path,
                 updated_project,
                 has_saved_analysis,
-                auto_analyze_after,
+                post_action,
                 source_label,
                 imported,
                 run_decomp,
@@ -1685,6 +1710,7 @@ mod tests {
             use_gpu: false,
             mark_analyzed: true,
             focus_left_tab: None,
+            gpu_batch_after: false,
             focus_va: None,
             decomp_engine: DecompEngine::Stage1,
             project_save: None,
@@ -1771,6 +1797,7 @@ mod tests {
             use_gpu: false,
             mark_analyzed: true,
             focus_left_tab: None,
+            gpu_batch_after: false,
             focus_va: None,
             decomp_engine: DecompEngine::Stage1,
             project_save: None,
@@ -1836,24 +1863,25 @@ mod tests {
             LoadKind::ProjectFile {
                 project,
                 file_id: entry.id.clone(),
-                auto_analyze: true,
+                post_action: PostLoadAction::AutoAnalyze,
             },
             DecompEngine::Stage1,
         )
         .expect("spawn loader");
+        assert_eq!(loader.post_action, PostLoadAction::AutoAnalyze);
 
         let loaded = loader.recv_blocking().expect("load msg");
-        let (prog, auto_analyze_after, rev_cache, decomp_rec, load_tid) = match loaded {
+        let (prog, post_action, rev_cache, decomp_rec, load_tid) = match loaded {
             LoadMsg::Finished {
                 program,
-                auto_analyze_after,
+                post_action,
                 reverse_cache,
                 decomp_record,
                 worker_thread,
                 ..
             } => (
                 program,
-                auto_analyze_after,
+                post_action,
                 reverse_cache,
                 decomp_record,
                 worker_thread,
@@ -1863,9 +1891,12 @@ mod tests {
         };
 
         assert_ne!(load_tid, caller_tid, "loader must run on worker thread");
-        assert!(auto_analyze_after);
+        assert_eq!(post_action, PostLoadAction::AutoAnalyze);
         assert!(rev_cache.stats.section_count >= 1);
-        assert!(decomp_rec.is_some());
+        assert!(
+            decomp_rec.is_none(),
+            "ProjectFile load must not silently run Stage-1 CPU decompilation"
+        );
 
         // Chain into background Auto Analysis exactly as Shell::poll_load_job does.
         let defaults: Vec<String> = ghidrust_core::analyzer_catalog()
@@ -1880,6 +1911,7 @@ mod tests {
             use_gpu: false,
             mark_analyzed: true,
             focus_left_tab: None,
+            gpu_batch_after: false,
             focus_va: None,
             decomp_engine: DecompEngine::Stage1,
             project_save: None,
@@ -2069,5 +2101,62 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(saw_finished, "cancelled GPU batch worker must terminate promptly");
+    }
+
+    #[test]
+    fn loader_worker_project_file_preserves_post_load_actions_without_silent_decomp() {
+        let dir = std::env::temp_dir().join(format!(
+            "ghidrust-gpui-jobs-post-action-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut project = Project::create(&dir, "post-action-test").expect("create project");
+        let entry = project
+            .import_file(fixture("tiny_x64.pe"))
+            .expect("import fixture");
+
+        for (idx, expected) in [
+            PostLoadAction::None,
+            PostLoadAction::OpenAnalyzeDialog,
+            PostLoadAction::GpuBatchDecompile,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let loader = LoadJobHandle::spawn(
+                100 + idx as u64,
+                entry.display_name.clone(),
+                LoadKind::ProjectFile {
+                    project: project.clone(),
+                    file_id: entry.id.clone(),
+                    post_action: expected,
+                },
+                DecompEngine::Stage1,
+            )
+            .expect("spawn loader");
+            assert_eq!(loader.post_action, expected);
+
+            match loader.recv_blocking().expect("load msg") {
+                LoadMsg::Finished {
+                    post_action,
+                    run_decomp,
+                    decomp_record,
+                    program,
+                    ..
+                } => {
+                    assert_eq!(post_action, expected);
+                    assert!(!run_decomp, "ProjectFile load must keep run_decomp=false");
+                    assert!(
+                        decomp_record.is_none(),
+                        "ProjectFile load must not silently decompile on open"
+                    );
+                    assert!(!program.name.is_empty());
+                }
+                LoadMsg::Error { error, .. } => panic!("unexpected load error: {error}"),
+                LoadMsg::Cancelled { .. } => panic!("unexpected cancel"),
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

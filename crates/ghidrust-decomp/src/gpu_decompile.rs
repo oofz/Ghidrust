@@ -672,30 +672,34 @@ fn try_gpu_pipeline(
     use pollster::block_on;
     use wgpu::util::DeviceExt;
 
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-    }))
-    .ok_or_else(|| "no wgpu adapter".to_string())?;
-    let info = adapter.get_info();
-    let device_name = format!("{} ({:?})", info.name, info.backend);
+    let (device, queue, device_name) = {
+        let _guard = WGPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .ok_or_else(|| "no wgpu adapter".to_string())?;
+        let info = adapter.get_info();
+        let device_name = format!("{} ({:?})", info.name, info.backend);
 
-    // Need many storage buffers for VRAM multipass (downlevel default is only 4).
-    let mut limits = adapter.limits();
-    limits.max_storage_buffers_per_shader_stage =
-        limits.max_storage_buffers_per_shader_stage.max(8);
-    let (device, queue) = block_on(adapter.request_device(
-        &wgpu::DeviceDescriptor {
-            label: Some("ghidrust-gpu-decomp"),
-            required_features: wgpu::Features::empty(),
-            required_limits: limits,
-            memory_hints: Default::default(),
-        },
-        None,
-    ))
-    .map_err(|e| format!("request_device: {e}"))?;
+        // Need many storage buffers for VRAM multipass (downlevel default is only 4).
+        let mut limits = adapter.limits();
+        limits.max_storage_buffers_per_shader_stage =
+            limits.max_storage_buffers_per_shader_stage.max(8);
+        let (device, queue) = block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("ghidrust-gpu-decomp"),
+                required_features: wgpu::Features::empty(),
+                required_limits: limits,
+                memory_hints: Default::default(),
+            },
+            None,
+        ))
+        .map_err(|e| format!("request_device: {e}"))?;
+        (device, queue, device_name)
+    };
 
     let mut code_buf = vec![0u8; MAX_CODE];
     let ncode = code.len().min(MAX_CODE);
@@ -1150,6 +1154,9 @@ fn format_wgpu_api(backend: wgpu::Backend) -> &'static str {
     }
 }
 
+#[cfg(feature = "gpu")]
+static WGPU_INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Safely probe available hardware GPU adapters without panicking on headless/no-GPU hosts.
 pub fn probe_gpu_backend() -> GpuBackendInfo {
     if std::env::var("GHIDRUST_GPU_FORCE_CPU")
@@ -1161,6 +1168,7 @@ pub fn probe_gpu_backend() -> GpuBackendInfo {
 
     #[cfg(feature = "gpu")]
     {
+        let _guard = WGPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let probed = std::panic::catch_unwind(|| {
             let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -1429,6 +1437,7 @@ impl GpuComputeSession {
                 .clone()
                 .unwrap_or_else(|| "no hardware GPU adapter detected".into()));
         }
+        let _guard = WGPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let init = std::panic::catch_unwind(|| -> Result<Self, String> {
             use pollster::block_on;
 

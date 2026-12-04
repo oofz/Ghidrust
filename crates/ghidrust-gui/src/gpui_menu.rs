@@ -302,7 +302,7 @@ impl Shell {
                 self.import_file();
                 self.workspace = Workspace::Project;
             }
-            "file.load" => self.open_binary(),
+            "file.load" | "file.open" => self.open_binary(),
             "file.add_to_program" => self.import_more(false),
             "file.batch_import" => self.import_more(true),
             "tools.diff" | "tools.compare" => self.diff_program(),

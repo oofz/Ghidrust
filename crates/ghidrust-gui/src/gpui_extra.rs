@@ -1205,6 +1205,7 @@ impl Shell {
     pub(super) fn fill_extra_dialog(
         &mut self,
         dialog: Dialog,
+        pinned: &mut Vec<gpui::AnyElement>,
         rows: &mut Vec<gpui::AnyElement>,
         ink: Ink,
         cx: &mut Context<Self>,
@@ -1223,7 +1224,7 @@ impl Shell {
             Dialog::Equate => self.equate_rows(rows, ink, cx),
             Dialog::Processor => self.processor_rows(rows, ink),
             Dialog::Decode => self.decode_rows(rows, ink, cx),
-            Dialog::Gpu => self.gpu_rows(rows, ink, cx),
+            Dialog::Gpu => self.gpu_rows(pinned, rows, ink, cx),
             Dialog::ApplyType => self.apply_type_rows(rows, ink, cx),
             _ => {}
         }
@@ -1374,7 +1375,13 @@ impl Shell {
         ));
     }
 
-    fn gpu_rows(&mut self, rows: &mut Vec<gpui::AnyElement>, ink: Ink, cx: &mut Context<Self>) {
+    fn gpu_rows(
+        &mut self,
+        pinned: &mut Vec<gpui::AnyElement>,
+        rows: &mut Vec<gpui::AnyElement>,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) {
         use crate::gpui_layout::{DESKTOP_BODY, DESKTOP_LABEL, DESKTOP_RADIUS};
         use gpui::FontWeight;
 
@@ -1394,6 +1401,13 @@ impl Shell {
                 .count();
             (prog.name.clone(), queued, cached)
         });
+        let loading_info = self.load_job.as_ref().map(|j| {
+            (
+                j.label.clone(),
+                j.started_at.elapsed().as_secs_f32(),
+                j.post_action,
+            )
+        });
         let active_batch = self.gpu_batch_job.as_ref().map(|j| {
             (
                 j.snapshot.progress_label(),
@@ -1402,9 +1416,34 @@ impl Shell {
                 j.snapshot.cancelling,
             )
         });
+        let project_files: Vec<(String, String, String, bool, bool)> = self
+            .project
+            .as_ref()
+            .map(|project| {
+                project
+                    .tree_rows()
+                    .files
+                    .into_iter()
+                    .map(|row| {
+                        let full = project.root.join(&row.imported_rel);
+                        let is_current = self.program.is_some()
+                            && (row.active || self.binary_path.as_ref() == Some(&full));
+                        (
+                            row.id,
+                            row.display_name,
+                            row.imported_rel,
+                            row.has_saved_analysis,
+                            is_current,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has_project_binaries = !project_files.is_empty();
+        let is_analyzed = self.analyzed;
 
-        // 1. Plain-English explanation
-        rows.push(
+        // 1. Plain-English explanation (pinned above scroll)
+        pinned.push(
             div()
                 .w_full()
                 .px(px(2.))
@@ -1417,7 +1456,64 @@ impl Shell {
                 .into_any_element(),
         );
 
-        // 2. Live hardware / backend probe card
+        // 2. Live loading banner whenever a binary load job is in flight (pinned)
+        if let Some((load_label, load_secs, post_action)) = loading_info {
+            let sub = if post_action == crate::gpui_jobs::PostLoadAction::GpuBatchDecompile {
+                "GPU Batch Decompile will start automatically as soon as loading completes."
+            } else {
+                "GPU Decompile will unlock automatically once loading completes."
+            };
+            pinned.push(
+                div()
+                    .id("gpu-loading-banner")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(px(DESKTOP_RADIUS))
+                    .bg(rgb(ink.selected))
+                    .border_1()
+                    .border_color(rgb(ink.primary))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .text_size(px(DESKTOP_BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(ink.on_selected))
+                                    .child(format!("Loading {load_label}… ({load_secs:.1}s)")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(DESKTOP_LABEL))
+                                    .text_color(rgb(ink.on_selected))
+                                    .child(sub),
+                            ),
+                    )
+                    .child(frame::compact_action(
+                        "gpu-cancel-load",
+                        "Cancel Load",
+                        ink,
+                        false,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            if let Some(job) = this.load_job.take() {
+                                job.request_cancel();
+                                this.note("Load cancelled");
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+
+        // 3. Live hardware / backend probe card (pinned)
         let badge = if backend.hardware_gpu {
             frame::status_badge("Hardware GPU", ink.ok_bg, ink.ok, true)
         } else {
@@ -1472,14 +1568,58 @@ impl Shell {
                 .child(format!(
                     "Target: {name} · {queued} function(s) queued · {cached} GPU-cached"
                 )),
+            None if has_project_binaries => div()
+                .text_size(px(DESKTOP_LABEL))
+                .text_color(rgb(ink.on_surface))
+                .child("Pick a project binary below to load and launch GPU Batch Decompile."),
             None => div()
                 .text_size(px(DESKTOP_LABEL))
                 .text_color(rgb(ink.warn))
-                .child("No binary open — open a binary to run GPU Decompile."),
+                .child("No binary open — click Open Binary… below to load a binary."),
         });
-        rows.push(probe_card.into_any_element());
+        pinned.push(probe_card.into_any_element());
 
-        // 3. Live off-thread progress strip while batch runs
+        // 4. Inline hint when open binary has not been analyzed yet (pinned)
+        if target_info.is_some() && !is_analyzed {
+            pinned.push(
+                div()
+                    .id("gpu-unanalyzed-hint")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(DESKTOP_RADIUS))
+                    .bg(rgb(ink.warn_bg))
+                    .border_1()
+                    .border_color(rgb(ink.warn))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(DESKTOP_LABEL))
+                            .text_color(rgb(ink.on_surface))
+                            .child(
+                                "Not analyzed yet — GPU Batch will decompile entry/symbol targets now, \
+                                 or run Auto Analysis first to discover all functions.",
+                            ),
+                    )
+                    .child(frame::compact_action(
+                        "gpu-choose-analyzers",
+                        "Choose Analyzers…",
+                        ink,
+                        false,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            this.act("analysis.auto");
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+
+        // 5. Live off-thread progress strip while batch runs (pinned)
         if let Some((label, frac, last_fn, cancelling)) = active_batch {
             let fill_w = (frac.clamp(0.0, 1.0) * 320.0).max(12.0);
             let mut progress_card = div()
@@ -1549,74 +1689,220 @@ impl Shell {
                         .child(format!("Last function: {last_fn} · Decompiler cache updates live.")),
                 );
             }
-            rows.push(progress_card.into_any_element());
+            pinned.push(progress_card.into_any_element());
         }
 
-        // 4. Primary & secondary actions
+        // 6. Pinned primary & secondary action bar (NEVER pushed below the fold by #dialog-scroll)
         let is_running = self.gpu_batch_job.is_some();
-        let primary_btn = if is_running {
-            frame::compact_action(
-                "gpu-batch-stop-btn",
-                "Cancel Batch",
-                ink,
-                true,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    this.act("gpu.batch.cancel");
-                    cx.notify();
-                }),
-            )
+        if target_info.is_some() {
+            let primary_btn = if is_running {
+                frame::compact_action(
+                    "gpu-batch-stop-btn",
+                    "Cancel Batch",
+                    ink,
+                    true,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("gpu.batch.cancel");
+                        cx.notify();
+                    }),
+                )
+            } else {
+                frame::filled_compact(
+                    "gpu-batch-run",
+                    "Batch Decompile All Functions",
+                    ink,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.act("gpu.batch");
+                        cx.notify();
+                    }),
+                )
+            };
+            pinned.push(
+                div()
+                    .id("gpu-action-bar")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(primary_btn)
+                    .child(frame::compact_action(
+                        "gpu-run",
+                        "Decompile Current Function",
+                        ink,
+                        false,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            this.act("reverse.decomp.gpu");
+                            cx.notify();
+                        }),
+                    ))
+                    .child(frame::compact_action(
+                        "gpu-export-btn",
+                        "Export .gdecomp…",
+                        ink,
+                        false,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            this.export_gpu_gdecomp();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(frame::compact_action(
+                        "gpu-probe-btn",
+                        "Re-probe GPU",
+                        ink,
+                        false,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            this.act("gpu.probe");
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
         } else {
-            frame::filled_compact(
-                "gpu-batch-run",
-                "Batch Decompile All Functions",
-                ink,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    this.act("gpu.batch");
-                    cx.notify();
-                }),
-            )
-        };
-        rows.push(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.))
-                .child(primary_btn)
-                .child(frame::compact_action(
-                    "gpu-run",
-                    "Decompile Current Function",
+            let open_btn = if has_project_binaries {
+                frame::compact_action(
+                    "gpu-open-binary",
+                    "Open Binary…",
                     ink,
                     false,
-                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        this.act("reverse.decomp.gpu");
-                        cx.notify();
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.run_menu("file.open");
+                            cx.notify();
+                        });
                     }),
-                ))
-                .child(frame::compact_action(
-                    "gpu-export-btn",
-                    "Export .gdecomp…",
+                )
+            } else {
+                frame::filled_compact(
+                    "gpu-open-binary",
+                    "Open Binary…",
                     ink,
-                    false,
-                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        this.export_gpu_gdecomp();
-                        cx.notify();
+                    cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            this.run_menu("file.open");
+                            cx.notify();
+                        });
                     }),
-                ))
-                .child(frame::compact_action(
-                    "gpu-probe-btn",
-                    "Re-probe GPU",
-                    ink,
-                    false,
-                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        this.act("gpu.probe");
-                        cx.notify();
-                    }),
-                ))
-                .into_any_element(),
-        );
+                )
+            };
+            pinned.push(
+                div()
+                    .id("gpu-action-bar")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(open_btn)
+                    .child(frame::compact_action(
+                        "gpu-probe-btn",
+                        "Re-probe GPU",
+                        ink,
+                        false,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            this.act("gpu.probe");
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
 
-        // 5. Completed batch summary & clickable function list
+        // 7. Scrollable section: Project binaries (when program == None) OR batch results + other project binaries
+        if target_info.is_none() {
+            if has_project_binaries {
+                rows.push(section_head(
+                    &format!("Project Binaries ({})", project_files.len()),
+                    ink,
+                ));
+                for (i, (file_id, display_name, rel_path, has_saved, _)) in
+                    project_files.into_iter().enumerate()
+                {
+                    let id_batch = file_id.clone();
+                    let id_load = file_id;
+                    let status_text = if has_saved {
+                        "Analyzed"
+                    } else {
+                        "Pending analysis"
+                    };
+                    rows.push(
+                        div()
+                            .id(SharedString::from(format!("gpu-proj-bin-{i}")))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .w_full()
+                            .p(px(10.))
+                            .rounded(px(DESKTOP_RADIUS))
+                            .bg(rgb(ink.low))
+                            .border_1()
+                            .border_color(rgb(ink.outline))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .text_size(px(DESKTOP_BODY))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(ink.on_surface))
+                                                    .child(display_name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family("Consolas")
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(ink.variant))
+                                                    .child(rel_path),
+                                            ),
+                                    )
+                                    .child(frame::status_badge(
+                                        status_text,
+                                        if has_saved { ink.ok_bg } else { ink.warn_bg },
+                                        if has_saved { ink.ok } else { ink.warn },
+                                        has_saved,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(frame::filled_compact(
+                                        SharedString::from(format!("gpu-load-batch-{i}")),
+                                        "Load & GPU Batch Decompile",
+                                        ink,
+                                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                                            this.act_line("gpu.load_and_batch", id_batch.clone());
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(frame::compact_action(
+                                        SharedString::from(format!("gpu-load-only-{i}")),
+                                        "Load Binary",
+                                        ink,
+                                        false,
+                                        cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                                            this.act_line("reverse.open_file", id_load.clone());
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+            return;
+        }
+
+        // Completed batch summary & scrollable clickable function list
         if let Some(report) = self.gpu_batch_report.clone() {
             let status_pill = if report.cancelled {
                 frame::status_badge("Cancelled", ink.warn_bg, ink.warn, false)
@@ -1724,6 +2010,71 @@ impl Shell {
                                 cx.notify();
                             }),
                         )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        // Compact "Other project binaries" switcher when another imported binary exists
+        let other_files: Vec<(String, String, bool)> = project_files
+            .into_iter()
+            .filter(|(_, _, _, _, is_current)| !*is_current)
+            .map(|(id, name, _, has_saved, _)| (id, name, has_saved))
+            .collect();
+        if !other_files.is_empty() {
+            rows.push(section_head("Other project binaries", ink));
+            for (i, (file_id, display_name, has_saved)) in other_files.into_iter().enumerate() {
+                let id_switch = file_id;
+                let status_text = if has_saved {
+                    "Analyzed"
+                } else {
+                    "Pending analysis"
+                };
+                rows.push(
+                    div()
+                        .id(SharedString::from(format!("gpu-other-bin-{i}")))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .bg(rgb(ink.low))
+                        .border_1()
+                        .border_color(rgb(ink.outline))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .text_size(px(DESKTOP_LABEL))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(ink.on_surface))
+                                        .whitespace_nowrap()
+                                        .child(display_name),
+                                )
+                                .child(frame::status_badge(
+                                    status_text,
+                                    if has_saved { ink.ok_bg } else { ink.warn_bg },
+                                    if has_saved { ink.ok } else { ink.warn },
+                                    has_saved,
+                                )),
+                        )
+                        .child(frame::compact_action(
+                            SharedString::from(format!("gpu-switch-batch-{i}")),
+                            "Switch & GPU Decompile",
+                            ink,
+                            false,
+                            cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                                this.act_line("gpu.load_and_batch", id_switch.clone());
+                                cx.notify();
+                            }),
+                        ))
                         .into_any_element(),
                 );
             }

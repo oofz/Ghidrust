@@ -18,7 +18,7 @@ use crate::listing::{
     detail_rows, save_decode_prefs, syntax_label, syntax_storage, DecodeUiOpts, WalkMode,
     SYNTAX_VARIANTS,
 };
-use crate::gpui_jobs::{PendingJobRequest, SearchJobKind};
+use crate::gpui_jobs::{PendingJobRequest, PostLoadAction, SearchJobKind};
 use crate::gpui_panes::{
     decompile_with_engine, program_reverse_stats, DecompEngine, DecompRecord,
 };
@@ -84,6 +84,7 @@ pub struct ClickState {
     pub analysis_finished: usize,
     pub analysis_file: String,
     pub analysis_gpu: bool,
+    pub analysis_gpu_batch_after: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     pub analysis_elapsed_secs: f32,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -200,6 +201,7 @@ impl Default for ClickState {
             analysis_finished: 0,
             analysis_file: String::new(),
             analysis_gpu: false,
+            analysis_gpu_batch_after: false,
             analysis_elapsed_secs: 0.0,
             analysis_live_functions: 0,
             analysis_live_strings: 0,
@@ -260,6 +262,7 @@ pub const GPUI_ACTIONS: &[&str] = &[
     "file.new_project",
     "file.import",
     "file.load",
+    "file.open",
     "file.save",
     "file.save_as",
     "file.export",
@@ -400,6 +403,9 @@ pub const GPUI_ACTIONS: &[&str] = &[
     "analysis.dlg.defaults",
     "analysis.dlg.all",
     "analysis.dlg.clear",
+    "analysis.dlg.gpu",
+    "analysis.dlg.gpu_batch_after",
+    "analysis.dlg.load_file",
     "az-missing",
     "launch-pick",
     "launch-go",
@@ -578,6 +584,8 @@ pub const GPUI_ACTIONS: &[&str] = &[
     "analysis.cancel",
     "search.cancel",
     "reverse.open_and_analyze",
+    "reverse.open_and_configure",
+    "reverse.open_and_gpu_decompile",
     "reverse.open_file",
     "reverse.tab.functions",
     "reverse.tab.strings",
@@ -597,6 +605,7 @@ pub const GPUI_ACTIONS: &[&str] = &[
     "reverse.decomp.gpu_batch",
     "gpu.panel",
     "gpu.batch",
+    "gpu.load_and_batch",
     "gpu.batch.cancel",
     "gpu.probe",
     "gpu.export",
@@ -703,7 +712,7 @@ pub fn perform(id: &str, st: &mut ClickState) {
         }
         "file.import" => import_file(st),
         "file.add_to_program" | "file.batch_import" => import_paths(st),
-        "file.load" => open_binary(st),
+        "file.load" | "file.open" => open_binary(st),
         "file.save" => save_analysis(st),
         "file.save_as" => save_analysis_as(st),
         "file.export" => export_listing(st),
@@ -913,13 +922,42 @@ pub fn perform(id: &str, st: &mut ClickState) {
         "hex-go" => go_to_buf(st),
         "chrome.nav.bookmark" | "open-bookmark" => open_dialog(st, "Bookmark"),
         "analyze-run" | "analysis.dlg.run" => run_analyze(st),
-        "analysis.dlg.defaults" | "analysis.dlg.all" => {
+        "analysis.dlg.defaults" => {
+            select_default_analyzers(st);
+            say(st, "Default analyzers selected");
+        }
+        "analysis.dlg.all" => {
             fill_analyzers(st, true);
-            say(st, "Analyzers selected");
+            say(st, "All analyzers selected");
         }
         "analysis.dlg.clear" => {
             fill_analyzers(st, false);
             say(st, "Analyzers cleared");
+        }
+        "analysis.dlg.gpu" => {
+            st.analysis_gpu = !st.analysis_gpu;
+            say(
+                st,
+                if st.analysis_gpu {
+                    "GPU acceleration for analyzers: on"
+                } else {
+                    "GPU acceleration for analyzers: off"
+                },
+            );
+        }
+        "analysis.dlg.gpu_batch_after" => {
+            st.analysis_gpu_batch_after = !st.analysis_gpu_batch_after;
+            say(
+                st,
+                if st.analysis_gpu_batch_after {
+                    "Run GPU Batch Decompile after analysis: on"
+                } else {
+                    "Run GPU Batch Decompile after analysis: off"
+                },
+            );
+        }
+        "analysis.dlg.load_file" => {
+            open_project_file_reverse(st, PostLoadAction::OpenAnalyzeDialog)
         }
         "launch-pick" => {
             match st.picked.clone() {
@@ -1052,6 +1090,9 @@ pub fn perform(id: &str, st: &mut ClickState) {
         "gpu.batch" | "gpu-batch" | "analysis.gpu_batch" | "reverse.decomp.gpu_batch" => {
             gpu_batch_decompile(st)
         }
+        "gpu.load_and_batch" | "reverse.open_and_gpu_decompile" => {
+            open_project_file_reverse(st, PostLoadAction::GpuBatchDecompile)
+        }
         "gpu.batch.cancel" | "gpu-batch-cancel" => gpu_batch_cancel(st),
         "gpu.probe" | "gpu-probe" => gpu_probe_now(st),
         "gpu.export" | "gpu-export" => gpu_export_gdecomp(st),
@@ -1066,8 +1107,13 @@ pub fn perform(id: &str, st: &mut ClickState) {
             st.pending_jobs.push(PendingJobRequest::CancelSearch);
             say(st, "Search cancelled");
         }
-        "reverse.open_and_analyze" => open_project_file_reverse(st, true),
-        "reverse.open_file" => open_project_file_reverse(st, false),
+        "reverse.open_and_analyze" => {
+            open_project_file_reverse(st, PostLoadAction::AutoAnalyze)
+        }
+        "reverse.open_and_configure" => {
+            open_project_file_reverse(st, PostLoadAction::OpenAnalyzeDialog)
+        }
+        "reverse.open_file" => open_project_file_reverse(st, PostLoadAction::None),
         "reverse.tab.functions" => switch_left_tab(st, "functions", "Functions"),
         "reverse.tab.strings" => switch_left_tab(st, "strings", "Strings"),
         "reverse.tab.imports" => switch_left_tab(st, "imports", "Imports"),
@@ -1950,6 +1996,10 @@ fn import_paths(st: &mut ClickState) {
 }
 
 fn load_tree_file(st: &mut ClickState) {
+    load_tree_file_impl(st, false);
+}
+
+fn load_tree_file_impl(st: &mut ClickState, run_decomp: bool) {
     let id = st.line.trim().to_string();
     if st.project.is_none() {
         say(st, "Open a project first");
@@ -1973,7 +2023,7 @@ fn load_tree_file(st: &mut ClickState) {
         st.dialog = None;
         st.pending_jobs.push(PendingJobRequest::LoadProjectFile {
             file_id: id,
-            auto_analyze: false,
+            post_action: PostLoadAction::None,
         });
         say(st, format!("Loading {}…", entry.display_name));
         return;
@@ -1999,7 +2049,7 @@ fn load_tree_file(st: &mut ClickState) {
     let loaded = project.load_program_with_results(&entry);
     let bin = project.binary_path(&entry);
     match loaded {
-        Ok((prog, saved)) => take_program(st, prog, Some(bin), saved.is_some()),
+        Ok((prog, saved)) => take_program_opts(st, prog, Some(bin), saved.is_some(), run_decomp),
         Err(e) => say(st, format!("error: {e}")),
     }
 }
@@ -2066,6 +2116,16 @@ fn auto_decompile(st: &mut ClickState) {
 }
 
 fn take_program(st: &mut ClickState, prog: Program, path: Option<PathBuf>, saved: bool) {
+    take_program_opts(st, prog, path, saved, true);
+}
+
+fn take_program_opts(
+    st: &mut ClickState,
+    prog: Program,
+    path: Option<PathBuf>,
+    saved: bool,
+    run_decomp: bool,
+) {
     let name = prog.name.clone();
     let entry = prog.entry.or_else(|| prog.sections.first().map(|s| s.va));
     st.nav = NavHistory::default();
@@ -2088,13 +2148,15 @@ fn take_program(st: &mut ClickState, prog: Program, path: Option<PathBuf>, saved
     if let Some(va) = entry {
         st.nav.push(NavLocation::new(va));
     }
-    auto_decompile(st);
+    if run_decomp {
+        auto_decompile(st);
+    }
     say(
         st,
         if saved {
             format!("Loaded {name} with saved analysis")
         } else {
-            format!("Loaded {name} — not analyzed yet (click Auto Analyze)")
+            format!("Loaded {name} — not analyzed yet (click Choose Analyzers or Quick Auto Analyze)")
         },
     );
 }
@@ -2967,7 +3029,7 @@ fn data_refs(st: &mut ClickState) {
 
 fn open_dialog(st: &mut ClickState, name: &str) {
     if name == "Analyze" && st.analyze_on.is_empty() {
-        fill_analyzers(st, true);
+        select_default_analyzers(st);
     }
     if name == "Launch" && st.debugger.launch_image.is_empty() {
         if let Some(path) = &st.binary_path {
@@ -2987,15 +3049,21 @@ fn open_dialog(st: &mut ClickState, name: &str) {
     say(st, format!("Opened {name}"));
 }
 
+fn select_default_analyzers(st: &mut ClickState) {
+    st.analyze_on = ghidrust_core::analyzer_catalog()
+        .into_iter()
+        .map(|info| (info.name, info.default_enabled))
+        .collect();
+}
+
 fn fill_analyzers(st: &mut ClickState, on: bool) {
     if st.analyze_on.is_empty() {
         st.analyze_on = ghidrust_core::analyzer_catalog()
             .into_iter()
-            .map(|info| (info.name, if on { info.default_enabled } else { false }))
+            .map(|info| (info.name, on))
             .collect();
     } else {
         for slot in &mut st.analyze_on {
-            slot.1 = on || (on && slot.1);
             slot.1 = on;
         }
     }
@@ -3564,14 +3632,16 @@ fn run_analyze(st: &mut ClickState) {
             use_gpu: st.analysis_gpu,
             mark_analyzed: true,
             focus_left_tab: None,
+            gpu_batch_after: st.analysis_gpu_batch_after,
         });
     }
     say(
         st,
-        if st.analysis_gpu {
-            "Analysis started · GPU experimental"
-        } else {
-            "Analysis started"
+        match (st.analysis_gpu, st.analysis_gpu_batch_after) {
+            (true, true) => "Analysis started · GPU acceleration · GPU Batch after",
+            (true, false) => "Analysis started · GPU acceleration",
+            (false, true) => "Analysis started · GPU Batch after",
+            (false, false) => "Analysis started",
         },
     );
 }
@@ -3853,6 +3923,20 @@ fn open_gpu_panel(st: &mut ClickState) {
                 info.summary, prog.name
             ),
         );
+    } else if let Some(proj) = st.project.as_ref() {
+        let n = proj.tree_rows().files.len();
+        if n > 0 {
+            say(
+                st,
+                format!(
+                    "GPU Decompile · {} · {n} project binar{} ready to load",
+                    info.summary,
+                    if n == 1 { "y" } else { "ies" }
+                ),
+            );
+        } else {
+            say(st, format!("GPU Decompile · {}", info.summary));
+        }
     } else {
         say(st, format!("GPU Decompile · {}", info.summary));
     }
@@ -3877,7 +3961,10 @@ fn gpu_decompile(st: &mut ClickState) {
     }
     st.dialog = None;
     st.tool.clear();
+    st.palette_open = false;
+    st.capture_line = false;
     st.workspace = "Reverse".into();
+    st.decomp_engine = DecompEngine::Gpu;
     if st.arm_os {
         decompile_forced(st, DecompEngine::Gpu);
         return;
@@ -4111,6 +4198,7 @@ fn auto_analyze_now(st: &mut ClickState) {
             use_gpu: st.analysis_gpu,
             mark_analyzed: true,
             focus_left_tab: None,
+            gpu_batch_after: false,
         });
         say(st, "Auto Analysis started");
         return;
@@ -4143,17 +4231,17 @@ fn auto_analyze_now(st: &mut ClickState) {
     }
 }
 
-fn open_project_file_reverse(st: &mut ClickState, also_analyze: bool) {
+fn open_project_file_reverse(st: &mut ClickState, post_action: PostLoadAction) {
+    let id = st.line.trim().to_string();
+    if st.project.is_none() {
+        say(st, "Open a project first");
+        return;
+    }
+    if id.is_empty() {
+        say(st, "Select a project binary first");
+        return;
+    }
     if st.arm_os {
-        let id = st.line.trim().to_string();
-        if st.project.is_none() {
-            say(st, "Open a project first");
-            return;
-        }
-        if id.is_empty() {
-            say(st, "unknown file");
-            return;
-        }
         let Some(entry) = st
             .project
             .as_ref()
@@ -4164,29 +4252,62 @@ fn open_project_file_reverse(st: &mut ClickState, also_analyze: bool) {
         };
         st.workspace = "Reverse".into();
         st.tool.clear();
-        st.dialog = None;
+        st.palette_open = false;
+        st.capture_line = false;
+        match post_action {
+            PostLoadAction::GpuBatchDecompile => {
+                st.dialog = Some("Gpu".into());
+            }
+            PostLoadAction::OpenAnalyzeDialog => {
+                if st.analyze_on.is_empty() {
+                    select_default_analyzers(st);
+                }
+                st.dialog = Some("Analyze".into());
+            }
+            PostLoadAction::AutoAnalyze | PostLoadAction::None => {
+                st.dialog = None;
+            }
+        }
         st.pending_jobs.push(PendingJobRequest::LoadProjectFile {
             file_id: id,
-            auto_analyze: also_analyze,
+            post_action,
         });
         say(
             st,
-            if also_analyze {
-                format!("Loading & analyzing {}…", entry.display_name)
-            } else {
-                format!("Loading {}…", entry.display_name)
+            match post_action {
+                PostLoadAction::None => format!("Loading {}…", entry.display_name),
+                PostLoadAction::AutoAnalyze => {
+                    format!("Loading & analyzing {}…", entry.display_name)
+                }
+                PostLoadAction::OpenAnalyzeDialog => {
+                    format!("Loading {} to configure analyzers…", entry.display_name)
+                }
+                PostLoadAction::GpuBatchDecompile => {
+                    format!("Loading {} for GPU Batch Decompile…", entry.display_name)
+                }
             },
         );
         return;
     }
-    load_tree_file(st);
+    load_tree_file_impl(st, false);
     if st.program.is_none() {
         return;
     }
     st.workspace = "Reverse".into();
     st.tool.clear();
-    if also_analyze && !st.analyzed {
-        auto_analyze_now(st);
+    match post_action {
+        PostLoadAction::None => {}
+        PostLoadAction::AutoAnalyze => {
+            if !st.analyzed {
+                auto_analyze_now(st);
+            }
+        }
+        PostLoadAction::OpenAnalyzeDialog => {
+            open_dialog(st, "Analyze");
+        }
+        PostLoadAction::GpuBatchDecompile => {
+            gpu_batch_decompile(st);
+        }
     }
 }
 
@@ -4217,6 +4338,7 @@ fn extract_strings_now(st: &mut ClickState) {
             use_gpu: false,
             mark_analyzed: st.analyzed,
             focus_left_tab: Some("strings".into()),
+            gpu_batch_after: false,
         });
         say(st, "Extracting strings in background…");
         return;
@@ -6162,12 +6284,16 @@ mod tests {
         );
         assert_eq!(st.project.as_ref().unwrap().tree_rows().files.len(), 1);
 
-        // "Open in Reverse" opens binary in Not analyzed state
+        // "Open in Reverse" opens binary in Not analyzed state with NO silent CPU decompile
         st.line = file_id.clone();
         perform("reverse.open_file", &mut st);
         assert!(st.program.is_some(), "{}", st.status);
         assert_eq!(st.workspace, "Reverse");
         assert!(!st.analyzed);
+        assert!(
+            st.decomp.is_none() && st.decomp_record.is_none(),
+            "Open in Reverse must not silently run Stage-1 CPU decompilation"
+        );
 
         // Close again and click "Open & Analyze" -> opens in Reverse AND transitions to Analyzed
         perform("file.close", &mut st);
@@ -6464,5 +6590,185 @@ mod tests {
                 st.status
             );
         }
+    }
+
+    #[test]
+    fn gpu_load_and_batch_and_reverse_handoff_post_load_actions() {
+        use crate::gpui_jobs::PostLoadAction;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ghidrust-handoff-gpu-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/analysis_lab.pe");
+        let mut st = ClickState::default();
+        st.picked = Some(dir.clone());
+        perform("file.new_project", &mut st);
+        st.picked = Some(fixture);
+        perform("file.import", &mut st);
+        let file_id = st.project.as_ref().unwrap().meta.files[0].id.clone();
+        perform("file.close", &mut st);
+        assert!(st.program.is_none());
+
+        // 1. Headless: Dialog::Gpu with program == None -> `gpu.load_and_batch` loads & batch-decompiles (never "No program open")
+        perform("analysis.gpu_decompile", &mut st);
+        assert_eq!(st.dialog.as_deref(), Some("Gpu"));
+        st.line = file_id.clone();
+        perform("gpu.load_and_batch", &mut st);
+        assert!(st.program.is_some(), "{}", st.status);
+        assert!(!st.status.contains("No program open"), "{}", st.status);
+        assert_eq!(st.dialog.as_deref(), Some("Gpu"));
+        assert!(st.gpu_batch_report.is_some(), "expected GPU batch report");
+        assert!(!st.decompiled_cache.is_empty(), "expected GPU cached output");
+
+        // 2. Headless: `reverse.open_and_configure` opens binary cleanly without running analysis/decomp, and opens Dialog::Analyze
+        perform("file.close", &mut st);
+        st.line = file_id.clone();
+        perform("reverse.open_and_configure", &mut st);
+        assert!(st.program.is_some(), "{}", st.status);
+        assert_eq!(st.workspace, "Reverse");
+        assert!(!st.analyzed, "Configure & Analyze must wait for user Run click");
+        assert!(
+            st.decomp.is_none() && st.decomp_record.is_none(),
+            "Configure & Analyze must not silently decompile before Run"
+        );
+        assert_eq!(st.dialog.as_deref(), Some("Analyze"));
+        assert!(!st.analyze_on.is_empty());
+
+        // 3. Headless: `reverse.open_and_gpu_decompile` loads & runs GPU batch directly
+        perform("file.close", &mut st);
+        st.line = file_id.clone();
+        perform("reverse.open_and_gpu_decompile", &mut st);
+        assert!(st.program.is_some(), "{}", st.status);
+        assert_eq!(st.dialog.as_deref(), Some("Gpu"));
+        assert!(st.gpu_batch_report.is_some());
+
+        // 4. Live GPUI async mode (`arm_os = true`): verify PostLoadAction variants & dialog state
+        perform("file.close", &mut st);
+        st.arm_os = true;
+
+        // 4a. `gpu.load_and_batch` keeps Dialog::Gpu open and enqueues PostLoadAction::GpuBatchDecompile
+        st.pending_jobs.clear();
+        st.dialog = Some("Gpu".into());
+        st.line = file_id.clone();
+        perform("gpu.load_and_batch", &mut st);
+        assert_eq!(st.dialog.as_deref(), Some("Gpu"));
+        assert_eq!(st.pending_jobs.len(), 1);
+        assert!(matches!(
+            &st.pending_jobs[0],
+            PendingJobRequest::LoadProjectFile {
+                file_id: id,
+                post_action: PostLoadAction::GpuBatchDecompile,
+            } if id == &file_id
+        ));
+
+        // 4b. `reverse.open_and_configure` opens Dialog::Analyze and enqueues PostLoadAction::OpenAnalyzeDialog
+        st.pending_jobs.clear();
+        st.dialog = None;
+        st.line = file_id.clone();
+        perform("reverse.open_and_configure", &mut st);
+        assert_eq!(st.dialog.as_deref(), Some("Analyze"));
+        assert_eq!(st.pending_jobs.len(), 1);
+        assert!(matches!(
+            &st.pending_jobs[0],
+            PendingJobRequest::LoadProjectFile {
+                file_id: id,
+                post_action: PostLoadAction::OpenAnalyzeDialog,
+            } if id == &file_id
+        ));
+
+        // 4c. `reverse.open_and_gpu_decompile` opens Dialog::Gpu and enqueues PostLoadAction::GpuBatchDecompile
+        st.pending_jobs.clear();
+        st.dialog = None;
+        st.line = file_id.clone();
+        perform("reverse.open_and_gpu_decompile", &mut st);
+        assert_eq!(st.dialog.as_deref(), Some("Gpu"));
+        assert_eq!(st.pending_jobs.len(), 1);
+        assert!(matches!(
+            &st.pending_jobs[0],
+            PendingJobRequest::LoadProjectFile {
+                file_id: id,
+                post_action: PostLoadAction::GpuBatchDecompile,
+            } if id == &file_id
+        ));
+
+        // 4d. `reverse.open_file` closes dialog and enqueues PostLoadAction::None (no auto-analysis / no auto-decomp)
+        st.pending_jobs.clear();
+        st.line = file_id.clone();
+        perform("reverse.open_file", &mut st);
+        assert!(st.dialog.is_none());
+        assert_eq!(st.workspace, "Reverse");
+        assert_eq!(st.pending_jobs.len(), 1);
+        assert!(matches!(
+            &st.pending_jobs[0],
+            PendingJobRequest::LoadProjectFile {
+                file_id: id,
+                post_action: PostLoadAction::None,
+            } if id == &file_id
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn analyze_dialog_gpu_toggles_and_post_analysis_gpu_batch_chain() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/analysis_lab.pe");
+        let mut st = ClickState::default();
+        st.picked = Some(fixture);
+        perform("file.load", &mut st);
+        assert!(st.program.is_some());
+
+        // Open Analyze dialog -> defaults populated, toggles start false
+        perform("analysis.auto", &mut st);
+        assert_eq!(st.dialog.as_deref(), Some("Analyze"));
+        assert!(!st.analyze_on.is_empty());
+        assert!(!st.analysis_gpu);
+        assert!(!st.analysis_gpu_batch_after);
+
+        // Defaults / All / Clear helpers behave distinctly
+        perform("analysis.dlg.clear", &mut st);
+        assert!(st.analyze_on.iter().all(|(_, on)| !on));
+        perform("analysis.dlg.all", &mut st);
+        assert!(st.analyze_on.iter().all(|(_, on)| *on));
+        perform("analysis.dlg.defaults", &mut st);
+        assert!(st.analyze_on.iter().any(|(_, on)| *on));
+
+        // Toggle GPU acceleration & post-analysis GPU batch ON
+        perform("analysis.dlg.gpu", &mut st);
+        assert!(st.analysis_gpu);
+        assert!(st.status.contains("on"), "{}", st.status);
+
+        perform("analysis.dlg.gpu_batch_after", &mut st);
+        assert!(st.analysis_gpu_batch_after);
+        assert!(st.status.contains("on"), "{}", st.status);
+
+        // Run Analysis in live GPUI mode -> enqueues StartAnalysis with use_gpu=true and gpu_batch_after=true
+        st.arm_os = true;
+        st.pending_jobs.clear();
+        perform("analyze-run", &mut st);
+        assert!(st.dialog.is_none());
+        assert_eq!(st.workspace, "Reverse");
+        assert_eq!(st.pending_jobs.len(), 1);
+        assert!(matches!(
+            &st.pending_jobs[0],
+            PendingJobRequest::StartAnalysis {
+                use_gpu: true,
+                gpu_batch_after: true,
+                mark_analyzed: true,
+                ..
+            }
+        ));
+        assert!(st.status.contains("GPU"), "{}", st.status);
+
+        // Toggling off restores false
+        perform("analysis.dlg.gpu", &mut st);
+        perform("analysis.dlg.gpu_batch_after", &mut st);
+        assert!(!st.analysis_gpu);
+        assert!(!st.analysis_gpu_batch_after);
     }
 }
