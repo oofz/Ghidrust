@@ -19,9 +19,9 @@ pub struct ObfuscatedStringHit {
     pub va: u64,
     pub value: String,
     pub kind: ObfuscatedStringKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub decoder_va: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub call_site: Option<u64>,
 }
 

@@ -75,10 +75,16 @@ pub fn is_destructive_tool(tool_name: &str) -> bool {
             | "project_analyze"
             | "project_import"
             | "project_export"
+            | "project_annotate"
             | "write"
             | "net_ips_block"
             | "net_ips_unblock"
+            | "net_ips_enable"
+            | "net_ips_disable"
+            | "net_ips_clear"
+            | "net_decision"
             | "net_quarantine_apply"
+            | "net_quarantine_auto"
     )
 }
 
@@ -97,6 +103,7 @@ pub fn is_network_observe_tool(tool_name: &str) -> bool {
             | "net_capture_status"
             | "net_flows"
             | "net_detect"
+            | "net_ids"
     )
 }
 

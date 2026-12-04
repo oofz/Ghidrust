@@ -109,7 +109,9 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("reverse.auto_analyze", "Auto Analyze (run defaults now)", "Analysis"),
     ("decompile.full", "Full Decompile (Stage-1 C)", "Reverse"),
     ("decompile.quick", "Quick Decompile (Stage-0 preview)", "Reverse"),
-    ("analysis.gpu_decompile", "GPU decompile", "Analysis"),
+    ("reverse.decomp.gpu", "GPU Decompile current function", "Reverse"),
+    ("analysis.gpu_decompile", "GPU Decompile…", "Analysis"),
+    ("gpu.batch", "Batch GPU Decompile all functions", "Analysis"),
     ("dbg.launch", "Launch", "Debug"),
     ("dbg.attach", "Attach", "Debug"),
     ("dbg.resume", "Resume", "Debug"),
@@ -300,7 +302,7 @@ impl Shell {
                 self.import_file();
                 self.workspace = Workspace::Project;
             }
-            "file.load" => self.open_binary(),
+            "file.load" | "file.open" => self.open_binary(),
             "file.add_to_program" => self.import_more(false),
             "file.batch_import" => self.import_more(true),
             "tools.diff" | "tools.compare" => self.diff_program(),

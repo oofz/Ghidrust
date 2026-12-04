@@ -361,13 +361,13 @@ impl Shell {
             for (i, (id, name, status, detail, _active, analyzed)) in files.into_iter().enumerate() {
                 let id_a = id.clone();
                 let id_b = id.clone();
+                let id_c = id;
                 center_cards.push(
                     div()
                         .id(SharedString::from(format!("proj-bin-card-{i}")))
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
+                        .flex_col()
+                        .gap(px(10.))
                         .mx(px(12.))
                         .my(px(4.))
                         .p(px(12.))
@@ -378,14 +378,15 @@ impl Shell {
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .overflow_hidden()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
                                 .child(
                                     div()
                                         .flex()
-                                        .items_center()
-                                        .gap(px(8.))
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .overflow_hidden()
                                         .child(
                                             div()
                                                 .text_size(px(DESKTOP_BODY))
@@ -393,32 +394,43 @@ impl Shell {
                                                 .text_color(rgb(ink.on_surface))
                                                 .child(name),
                                         )
-                                        .child(status_badge(
-                                            status,
-                                            if analyzed { ink.ok_bg } else { ink.warn_bg },
-                                            if analyzed { ink.ok } else { ink.warn },
-                                            analyzed,
-                                        )),
+                                        .child(
+                                            div()
+                                                .font_family("Consolas")
+                                                .text_size(px(DESKTOP_LABEL))
+                                                .text_color(rgb(ink.variant))
+                                                .child(detail),
+                                        ),
                                 )
-                                .child(
-                                    div()
-                                        .font_family("Consolas")
-                                        .text_size(px(DESKTOP_LABEL))
-                                        .text_color(rgb(ink.variant))
-                                        .child(detail),
-                                ),
+                                .child(status_badge(
+                                    status,
+                                    if analyzed { ink.ok_bg } else { ink.warn_bg },
+                                    if analyzed { ink.ok } else { ink.warn },
+                                    analyzed,
+                                )),
                         )
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(8.))
                                 .child(filled_compact(
-                                    SharedString::from(format!("proj-open-analyze-{i}")),
-                                    "Open & Analyze",
+                                    SharedString::from(format!("proj-open-configure-{i}")),
+                                    "Configure & Analyze…",
                                     ink,
                                     cx.listener(move |this, _: &MouseUpEvent, _, cx| {
-                                        this.act_line("reverse.open_and_analyze", id_a.clone());
+                                        this.act_line("reverse.open_and_configure", id_a.clone());
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(compact_action(
+                                    SharedString::from(format!("proj-open-gpu-{i}")),
+                                    "Open & GPU Decompile",
+                                    ink,
+                                    false,
+                                    cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                                        this.act_line("reverse.open_and_gpu_decompile", id_b.clone());
                                         cx.notify();
                                     }),
                                 ))
@@ -428,7 +440,7 @@ impl Shell {
                                     ink,
                                     false,
                                     cx.listener(move |this, _: &MouseUpEvent, _, cx| {
-                                        this.act_line("reverse.open_file", id_b.clone());
+                                        this.act_line("reverse.open_file", id_c.clone());
                                         cx.notify();
                                     }),
                                 )),
@@ -521,10 +533,19 @@ impl Shell {
         if let Some(load) = self.load_job.as_ref() {
             let secs = load.started_at.elapsed().as_secs_f32();
             let lbl = load.label.clone();
-            let mode_txt = if load.auto_analyze {
-                "Loading binary and preparing Auto Analysis in background…"
-            } else {
-                "Parsing headers, sections, and entry point in background…"
+            let mode_txt = match load.post_action {
+                crate::gpui_jobs::PostLoadAction::AutoAnalyze => {
+                    "Loading binary and preparing Auto Analysis in background…"
+                }
+                crate::gpui_jobs::PostLoadAction::OpenAnalyzeDialog => {
+                    "Loading binary and opening analyzer configuration…"
+                }
+                crate::gpui_jobs::PostLoadAction::GpuBatchDecompile => {
+                    "Loading binary and starting GPU Batch Decompile…"
+                }
+                crate::gpui_jobs::PostLoadAction::None => {
+                    "Parsing headers, sections, and entry point in background…"
+                }
             };
             rows.push(
                 div()
@@ -625,14 +646,14 @@ impl Shell {
                 ink,
             ));
             for (i, (id, name, detail, analyzed)) in project_files.into_iter().enumerate() {
-                let id_analyze = id.clone();
-                let id_open = id.clone();
+                let id_configure = id.clone();
+                let id_gpu = id.clone();
+                let id_open = id;
                 rows.push(
                     div()
                         .id(SharedString::from(format!("rev-empty-bin-{i}")))
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .flex_col()
                         .gap(px(10.))
                         .p(px(12.))
                         .rounded(px(DESKTOP_RADIUS))
@@ -642,14 +663,15 @@ impl Shell {
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap(px(3.))
-                                .overflow_hidden()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
                                 .child(
                                     div()
                                         .flex()
-                                        .items_center()
-                                        .gap(px(8.))
+                                        .flex_col()
+                                        .gap(px(3.))
+                                        .overflow_hidden()
                                         .child(
                                             div()
                                                 .text_size(px(DESKTOP_BODY))
@@ -657,33 +679,49 @@ impl Shell {
                                                 .text_color(rgb(ink.on_surface))
                                                 .child(name),
                                         )
-                                        .child(status_badge(
-                                            if analyzed { "Analyzed" } else { "Not analyzed" },
-                                            if analyzed { ink.ok_bg } else { ink.warn_bg },
-                                            if analyzed { ink.ok } else { ink.warn },
-                                            analyzed,
-                                        )),
+                                        .child(
+                                            div()
+                                                .font_family("Consolas")
+                                                .text_size(px(DESKTOP_LABEL))
+                                                .text_color(rgb(ink.variant))
+                                                .child(detail),
+                                        ),
                                 )
-                                .child(
-                                    div()
-                                        .font_family("Consolas")
-                                        .text_size(px(DESKTOP_LABEL))
-                                        .text_color(rgb(ink.variant))
-                                        .child(detail),
-                                ),
+                                .child(status_badge(
+                                    if analyzed { "Analyzed" } else { "Not analyzed" },
+                                    if analyzed { ink.ok_bg } else { ink.warn_bg },
+                                    if analyzed { ink.ok } else { ink.warn },
+                                    analyzed,
+                                )),
                         )
                         .child(
                             div()
                                 .flex()
-                                .flex_none()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(8.))
                                 .child(filled_compact(
-                                    SharedString::from(format!("rev-open-analyze-{i}")),
-                                    "Open & Analyze",
+                                    SharedString::from(format!("rev-open-configure-{i}")),
+                                    "Configure & Analyze…",
                                     ink,
                                     cx.listener(move |this, _: &MouseUpEvent, _, cx| {
-                                        this.act_line("reverse.open_and_analyze", id_analyze.clone());
+                                        this.act_line(
+                                            "reverse.open_and_configure",
+                                            id_configure.clone(),
+                                        );
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(compact_action(
+                                    SharedString::from(format!("rev-open-gpu-{i}")),
+                                    "Open & GPU Decompile",
+                                    ink,
+                                    false,
+                                    cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                                        this.act_line(
+                                            "reverse.open_and_gpu_decompile",
+                                            id_gpu.clone(),
+                                        );
                                         cx.notify();
                                     }),
                                 ))
@@ -859,6 +897,13 @@ impl Shell {
             .as_ref()
             .map(|j| (j.label.clone(), j.started_at.elapsed().as_secs_f32()));
         let analyzing = self.analysis_fraction();
+        let gpu_batch = self.gpu_batch_job.as_ref().map(|j| {
+            (
+                j.snapshot.progress_label(),
+                j.snapshot.fraction(),
+                j.snapshot.cancelling,
+            )
+        });
         let is_analyzed = self.analyzed;
         let can_back = self.nav.can_back();
         let can_fwd = self.nav.can_forward();
@@ -1004,6 +1049,68 @@ impl Shell {
                             }),
                         )),
                 );
+        } else if let Some((batch_label, frac, cancelling)) = gpu_batch {
+            let fill_w = (frac.clamp(0.0, 1.0) * 140.0).max(10.0);
+            let badge_bg = if cancelling { ink.warn_bg } else { ink.selected };
+            let badge_fg = if cancelling { ink.warn } else { ink.on_selected };
+            let badge_txt = if cancelling {
+                "Cancelling…"
+            } else {
+                "GPU Batch…"
+            };
+            status_row = status_row
+                .child(status_badge(badge_txt, badge_bg, badge_fg, false))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(DESKTOP_LABEL))
+                        .text_color(rgb(ink.on_surface))
+                        .child(batch_label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(140.))
+                                .h(px(7.))
+                                .rounded_full()
+                                .bg(rgb(ink.outline))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .w(px(fill_w))
+                                        .h(px(7.))
+                                        .rounded_full()
+                                        .bg(rgb(if cancelling { ink.warn } else { ink.primary })),
+                                ),
+                        )
+                        .child(compact_action(
+                            "rev-open-gpu-panel",
+                            "View",
+                            ink,
+                            false,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("analysis.gpu_decompile");
+                                cx.notify();
+                            }),
+                        ))
+                        .child(compact_action(
+                            "rev-cancel-gpu-batch",
+                            if cancelling { "Cancelling…" } else { "Cancel" },
+                            ink,
+                            cancelling,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("gpu.batch.cancel");
+                                cx.notify();
+                            }),
+                        )),
+                );
         } else if is_analyzed {
             status_row = status_row
                 .child(status_badge("Analyzed", ink.ok_bg, ink.ok, true))
@@ -1053,7 +1160,7 @@ impl Shell {
                         .whitespace_nowrap()
                         .text_size(px(DESKTOP_LABEL))
                         .text_color(rgb(ink.variant))
-                        .child("Run Auto Analysis to discover functions, strings, imports, and cross-references."),
+                        .child("Choose analyzers & GPU options, run Quick Auto Analyze, or open GPU Decompile."),
                 )
                 .child(
                     div()
@@ -1063,7 +1170,7 @@ impl Shell {
                         .gap(px(6.))
                         .child(
                             div()
-                                .id("rev-auto-analyze")
+                                .id("rev-choose-analyzers")
                                 .flex()
                                 .flex_none()
                                 .items_center()
@@ -1080,22 +1187,32 @@ impl Shell {
                                 .font_weight(FontWeight::MEDIUM)
                                 .whitespace_nowrap()
                                 .child(marks::glyph_sized(Glyph::Play, 13., ink.on_primary))
-                                .child("Auto Analyze")
+                                .child("Choose Analyzers…")
                                 .on_mouse_up(
                                     MouseButton::Left,
                                     cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                                        this.act("reverse.auto_analyze");
+                                        this.act("analysis.auto");
                                         cx.notify();
                                     }),
                                 ),
                         )
                         .child(compact_action(
-                            "rev-analyze-opts-un",
-                            "Options…",
+                            "rev-auto-analyze",
+                            "Quick Auto Analyze",
                             ink,
                             false,
                             cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                                this.act("analysis.auto");
+                                this.act("reverse.auto_analyze");
+                                cx.notify();
+                            }),
+                        ))
+                        .child(compact_action(
+                            "rev-gpu-decompile",
+                            "GPU Decompile…",
+                            ink,
+                            false,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("analysis.gpu_decompile");
                                 cx.notify();
                             }),
                         )),
@@ -2039,9 +2156,6 @@ impl Shell {
     }
 
     fn listing_split(&mut self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
-        if self.program.is_some() && self.decomp.is_none() && self.decomp_job.is_none() {
-            self.request_decompile_current(false);
-        }
         let snapshot = self.program.as_ref().map(|prog| {
             let va = self.listing_va.or(prog.entry).unwrap_or(prog.image_base);
             let (fn_entry, fn_name, sec_name) = active_function_info(prog, va);
@@ -2216,17 +2330,17 @@ impl Shell {
             };
             status_badge(lbl, ink.selected, ink.on_selected, false)
         } else {
-            match rec.as_ref().map(|r| r.engine) {
-                Some(DecompEngine::Stage1) => {
-                    status_badge("Decompiled · Full C", ink.ok_bg, ink.ok, true)
+            match rec.as_ref() {
+                Some(r) if r.engine == DecompEngine::Stage1 => {
+                    status_badge(r.badge_label(), ink.ok_bg, ink.ok, true)
                 }
-                Some(DecompEngine::Gpu) => {
-                    status_badge("Decompiled · GPU", ink.ok_bg, ink.ok, true)
+                Some(r) if r.engine == DecompEngine::Gpu => {
+                    status_badge(r.badge_label(), ink.ok_bg, ink.ok, true)
                 }
-                Some(DecompEngine::Stage0) => {
-                    status_badge("Preview (Stage 0)", ink.selected, ink.on_selected, false)
+                Some(r) if r.engine == DecompEngine::Stage0 => {
+                    status_badge(r.badge_label(), ink.selected, ink.on_selected, false)
                 }
-                None => status_badge("Not decompiled", ink.high, ink.variant, false),
+                _ => status_badge("Not decompiled", ink.high, ink.variant, false),
             }
         };
         let metrics_text = if let Some((name, entry, _, secs)) = &decomp_busy {
@@ -2355,7 +2469,17 @@ impl Shell {
                             rec.is_some() && active_engine == DecompEngine::Gpu,
                             ink,
                             cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                                this.act("decompile.gpu");
+                                this.act("reverse.decomp.gpu");
+                                cx.notify();
+                            }),
+                        ))
+                        .child(compact_action(
+                            "stage-gpu-batch",
+                            "Batch all functions (GPU)",
+                            ink,
+                            self.gpu_batch_job.is_some(),
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                this.act("analysis.gpu_decompile");
                                 cx.notify();
                             }),
                         ))
@@ -2388,15 +2512,33 @@ impl Shell {
                             .text_color(rgb(ink.variant))
                             .child("This function has not been decompiled yet."),
                     )
-                    .child(filled_compact(
-                        "decomp-empty-cta",
-                        "Decompile function",
-                        ink,
-                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                            this.act("decompile.full");
-                            cx.notify();
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(8.))
+                            .child(filled_compact(
+                                "decomp-empty-cta",
+                                "Decompile function",
+                                ink,
+                                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                    this.act("decompile.full");
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(compact_action(
+                                "decomp-empty-gpu",
+                                "GPU Decompile",
+                                ink,
+                                false,
+                                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                    this.act("reverse.decomp.gpu");
+                                    cx.notify();
+                                }),
+                            )),
+                    )
                     .into_any_element(),
             );
         }
@@ -3951,7 +4093,7 @@ fn decomp_line(line: &decomp_tokens::DecompLine, hot: bool, ink: Ink) -> AnyElem
     row.into_any_element()
 }
 
-fn status_badge(label: impl Into<SharedString>, bg: u32, fg: u32, with_check: bool) -> AnyElement {
+pub(super) fn status_badge(label: impl Into<SharedString>, bg: u32, fg: u32, with_check: bool) -> AnyElement {
     div()
         .flex()
         .flex_none()

@@ -172,11 +172,48 @@ pub fn load_vars_file(path: &Path) -> Vars {
 }
 
 pub fn load_rule_pack(path: &Path) -> Result<CompiledRuleset, RuleError> {
+    if path.is_dir() {
+        let mut texts = Vec::new();
+        collect_rule_pack_dir(path, &mut texts)?;
+        let vars_path = path.join("ghidrust.vars");
+        let vars = if vars_path.is_file() {
+            load_vars_file(&vars_path)
+        } else {
+            default_vars()
+        };
+        return Ok(compile_rules_with(&texts.join("\n"), &vars));
+    }
     let text = std::fs::read_to_string(path).map_err(|e| RuleError {
         code: "io".into(),
         message: e.to_string(),
     })?;
     Ok(compile_rules(&text))
+}
+
+fn collect_rule_pack_dir(dir: &Path, texts: &mut Vec<String>) -> Result<(), RuleError> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| RuleError {
+            code: "io".into(),
+            message: e.to_string(),
+        })?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            collect_rule_pack_dir(&p, texts)?;
+        } else if p.extension().and_then(|x| x.to_str()) == Some("rules")
+            || p.file_name().and_then(|x| x.to_str()) == Some("emerging-all.rules")
+        {
+            let text = std::fs::read_to_string(&p).map_err(|e| RuleError {
+                code: "io".into(),
+                message: e.to_string(),
+            })?;
+            texts.push(text);
+        }
+    }
+    Ok(())
 }
 
 pub fn compile_rules(text: &str) -> CompiledRuleset {

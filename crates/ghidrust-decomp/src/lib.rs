@@ -96,10 +96,13 @@ pub fn stage1_commit_strings(stage1: &Stage1Result) -> (String, Vec<String>, Vec
 
 pub use gpu_decompile::{
     bench_vram_decompile_vs_cpu, classic_mnemonic_to_op, decode_gdecomp_pseudo_c,
-    encode_gdecomp_dump, equivalence_multipass_vs_classic_code, gpu_decompile_code_to_file,
-    gpu_decompile_to_file, mid_pipeline_host_read_count, multipass_cpu_decompile_from_code,
-    normalize_pseudo, record_mid_pipeline_host_read, region_bytes, structural_ops_match_classic,
-    DecompBenchRow, GpuDecompileReport, GDEC_MAGIC, GDEC_VERSION,
+    discover_gpu_batch_targets, encode_gdecomp_dump, equivalence_multipass_vs_classic_code,
+    gpu_decompile_code_to_file, gpu_decompile_function, gpu_decompile_program_batch,
+    gpu_decompile_program_batch_streaming, gpu_decompile_to_file, mid_pipeline_host_read_count,
+    multipass_cpu_decompile_from_code, normalize_pseudo, probe_gpu_backend,
+    record_mid_pipeline_host_read, region_bytes, structural_ops_match_classic,
+    write_gdecomp_report, DecompBenchRow, GpuBackendInfo, GpuBackendMode,
+    GpuDecompileBatchReport, GpuDecompileReport, GpuFunctionDecompile, GDEC_MAGIC, GDEC_VERSION,
 };
 
 /// One basic block: closed instruction sequence with a single entry.

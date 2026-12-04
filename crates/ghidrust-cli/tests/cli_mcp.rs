@@ -364,22 +364,11 @@ fn mcp_server_info_and_live_tools() {
         "missing quarantine cap: {s}"
     );
     // tool_surface must be at least 3 (touch-map / body_class / function_create surface)
-    let surface_ok = s.contains("\"toolSurface\":3")
-        || s.contains("\"tool_surface\": 3")
-        || s.contains("\"tool_surface\":3")
-        || s.contains("\"toolSurface\":4")
-        || s.contains("\"tool_surface\": 4")
-        || s.contains("\"tool_surface\":4")
-        || s.contains("\"toolSurface\":5")
-        || s.contains("\"tool_surface\": 5")
-        || s.contains("\"tool_surface\":5")
-        || s.contains("\"tool_surface\": 6")
-        || s.contains("\"tool_surface\":6")
-        || s.contains("\"tool_surface\": 7")
-        || s.contains("\"tool_surface\":7")
-        || s.contains("\"toolSurface\":8")
-        || s.contains("\"tool_surface\": 8")
-        || s.contains("\"tool_surface\":8");
+    let surface_ok = (3..=20).any(|v| {
+        s.contains(&format!("\"toolSurface\":{v}"))
+            || s.contains(&format!("\"tool_surface\": {v}"))
+            || s.contains(&format!("\"tool_surface\":{v}"))
+    });
     assert!(surface_ok, "expected tool_surface >= 3 in {s}");
     assert!(s.contains("net_dig"), "missing net_dig in {s}");
 }

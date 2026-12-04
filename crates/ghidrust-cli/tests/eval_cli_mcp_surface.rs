@@ -112,16 +112,53 @@ const EXPECTED_MCP_TOOLS: &[&str] = &[
     "net_ips_block",
     "net_ips_unblock",
     "net_quarantine_list",
+    "net_quarantine_status",
     "net_quarantine_plan",
     "net_quarantine_apply",
     "net_quarantine_restore",
     "net_quarantine_open",
+    "net_quarantine_auto",
+    "net_ips_enable",
+    "net_ips_disable",
+    "net_ips_clear",
+    "net_ids",
+    "net_rules_active",
+    "net_rules_install",
+    "net_decision",
+    "net_allowlist",
+    "net_decompile_target",
+    "binary_info",
+    "list_sections",
+    "list_functions",
+    "list_symbols",
+    "list_exports",
+    "binary_entropy",
+    "list_relocations",
+    "function_cfg",
+    "search_memory",
+    "gpu_info",
+    "project_create",
+    "project_list",
+    "project_import",
+    "project_analyze",
+    "project_annotate",
 ];
 
 const EXPECTED_CLI_COMMANDS: &[&str] = &[
     "help",
     "version",
     "load",
+    "info",
+    "sections",
+    "functions",
+    "symbols",
+    "exports",
+    "entropy",
+    "relocations",
+    "cfg",
+    "graph",
+    "search",
+    "gpu-info",
     "disasm",
     "decode-support",
     "decode-query",
@@ -849,10 +886,17 @@ fn eval_cli_mcp_surface_catalog() {
         &["artifact", "get", "none", "-json"],
         &["error", "not", "usage", "{", "[", "artifact"],
     ));
+    #[cfg(windows)]
     rows.push(expect_cli_ok(
         "cli:process_list",
         &["process", "list", "-json"],
         &["["],
+    ));
+    #[cfg(not(windows))]
+    rows.push(expect_cli_honest(
+        "cli:process_list",
+        &["process", "list", "-json"],
+        &["[", "unsupported", "windows", "error"],
     ));
     rows.push(expect_cli_json(
         "cli:net_ifaces",
@@ -906,6 +950,17 @@ fn eval_cli_mcp_surface_catalog() {
         "cli:gpu-decompile",
         &["gpu-decompile", &pe, "-json"],
     ));
+    rows.push(expect_cli_json("cli:gpu-info", &["gpu-info", "-json"]));
+    rows.push(expect_cli_json("cli:info", &["info", &pe, "-json"]));
+    rows.push(expect_cli_json("cli:sections", &["sections", &pe, "-json"]));
+    rows.push(expect_cli_json("cli:functions", &["functions", &lab, "-json"]));
+    rows.push(expect_cli_json("cli:symbols", &["symbols", &lab, "-json"]));
+    rows.push(expect_cli_json("cli:exports", &["exports", &pe, "-json"]));
+    rows.push(expect_cli_json("cli:entropy", &["entropy", &pe, "-json"]));
+    rows.push(expect_cli_json("cli:relocations", &["relocations", &pe, "-json"]));
+    rows.push(expect_cli_json("cli:cfg", &["cfg", &pe, "-json"]));
+    rows.push(expect_cli_json("cli:graph", &["graph", &pe, "-json"]));
+    rows.push(expect_cli_json("cli:search", &["search", &pe, "-text", "Widget", "-json"]));
     rows.push(expect_cli_json(
         "cli:bulk-bench",
         &["bulk-bench", &lab, "-json"],
@@ -1215,10 +1270,36 @@ fn eval_cli_mcp_surface_catalog() {
         ("net_ips_block", json!({ "ip": "1.2.3.4", "port": 443 })),
         ("net_ips_unblock", json!({ "id": "missing" })),
         ("net_quarantine_list", json!({})),
+        ("net_quarantine_status", json!({})),
         ("net_quarantine_plan", json!({ "path": pe })),
         ("net_quarantine_apply", json!({ "id": "nope" })),
         ("net_quarantine_restore", json!({ "id": "nope" })),
         ("net_quarantine_open", json!({ "id": "nope" })),
+        ("net_quarantine_auto", json!({ "enabled": false })),
+        ("net_ips_enable", json!({})),
+        ("net_ips_disable", json!({})),
+        ("net_ips_clear", json!({})),
+        ("net_ids", json!({})),
+        ("net_rules_active", json!({})),
+        ("net_rules_install", json!({ "path": "missing_dir" })),
+        ("net_decision", json!({ "action": "allow_once" })),
+        ("net_allowlist", json!({ "action": "list" })),
+        ("net_decompile_target", json!({ "path": pe, "engine": "gpu" })),
+        ("binary_info", json!({ "path": pe })),
+        ("list_sections", json!({ "path": pe })),
+        ("list_functions", json!({ "path": lab })),
+        ("list_symbols", json!({ "path": lab })),
+        ("list_exports", json!({ "path": pe })),
+        ("binary_entropy", json!({ "path": pe })),
+        ("list_relocations", json!({ "path": pe })),
+        ("function_cfg", json!({ "path": pe })),
+        ("search_memory", json!({ "path": pe, "mode": "text", "text": "Widget" })),
+        ("gpu_info", json!({})),
+        ("project_create", json!({ "dir": proj.join("mcp_eval_proj").display().to_string(), "name": "mcp_eval" })),
+        ("project_import", json!({ "dir": proj.join("mcp_eval_proj").display().to_string(), "path": pe })),
+        ("project_list", json!({ "dir": proj.join("mcp_eval_proj").display().to_string() })),
+        ("project_analyze", json!({ "dir": proj.join("mcp_eval_proj").display().to_string() })),
+        ("project_annotate", json!({ "dir": proj.join("mcp_eval_proj").display().to_string(), "action": "list" })),
     ];
 
     const CHUNK: usize = 10;

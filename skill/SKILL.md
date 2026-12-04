@@ -452,6 +452,12 @@ Requires **`tool_surface >= 3`** (prefer **`>= 4`** for bounded disasm / `get_ca
 |------|------|-------|
 | `server_info` | — | Package `version`, `tool_surface`, `decode` block, features, live session_model |
 | `load` | `path` **or** `project`+`file_id` | Map + `section_notes` + `resolved_path` |
+| `binary_info` / `list_sections` | `path` | Binary metadata, arch, entry, hashes, and section permissions/roles |
+| `list_functions` / `list_symbols` / `list_exports` | `path`, optional `filter`, `limit` | Discovered functions, symbols, and PE/ELF exports |
+| `binary_entropy` / `list_relocations` | `path`, optional `window` / `limit` | Shannon entropy window profile and base/dynamic relocation table |
+| `function_cfg` | `path`, optional `va`/`addr`, `count` | Function basic-block CFG (`nodes`, `edges`, instructions) |
+| `search_memory` | `path`, `mode` (`hex`\|`text`), `hex`\|`text`, optional `case_sensitive`, `limit` | Hex byte-pattern (wildcard `??`) and program text/string search |
+| `project_create` / `project_open` / `project_import` / `project_list` / `project_analyze` / `project_annotate` / `project_annotations` | `project`, optional `file_id`, `path`, `va`, `rename`, `comment`, `tag`, `bookmark` | Persistent project lifecycle and saved VA annotations |
 | `decode_support` | — | Engine version, 23 arches, options, syntax values, compile features |
 | `decode_query` | `query`, optional `arch`, `mode`, `id`, `index`, `bytes`, `addr`, `detail` | Introspection queries (see decode section) |
 | `disassemble` | `path`, optional `addr`, `count`, `skip_bad`, `linear`, `flow`, `arch`, `mode`, `syntax`, `detail`, `detail_real`, `skipdata`, `skipdata_mnemonic`, `skipdata_size`, `unsigned_imm`, `only_offset_branch`, `litbase`, `mnem_overrides` | Bounded by function end by default; JSON `stop_reason` + `decode_gaps` |
@@ -481,20 +487,22 @@ Requires **`tool_surface >= 3`** (prefer **`>= 4`** for bounded disasm / `get_ca
 | `il2cpp_icalls` | `binary`, optional `filter` | Engine name‖fn icall tables → index / RVA |
 | `function_create` | `path`, `addr`, optional `end` | Create/heal function (pdata/export/FSS; may synthesize `SYNTH_*`) |
 | `unity_inventory` | `path` | Player dir + PE VERSIONINFO helpers |
-| `decompile` | `path`, optional `addr`, `count`, `stage`, **`follow_stub`** | Resolve meta + Stage-1; JSON: `folded_temps`, `token_count`, `goto_rate`; `follow_stub` may be `runtime_unresolved` / `trampoline_or_invoker` with `next_steps` → live process |
+| `decompile` | `path`, optional `addr`/`va`, `count`, `engine` (`stage1`\|`stage0`\|`stage05`\|`gpu`), `all`, **`follow_stub`** | Unified decompile (Stage-1 default, Stage-0/0.5, or GPU single/batch) + resolve meta |
+| `gpu_info` | — | Honest GPU adapter/backend probe (`gpu_hardware` vs `cpu_fallback`, adapter, API, fallback reason) |
 | `list_gpu_strategies` | — | Strategy matrix |
-| `gpu_decompile` | `path`, optional `addr`, `out` | VA resolve; metrics JSON; dump opaque |
+| `gpu_decompile` | `path`, optional `va`/`addr`, `all`, `max_bytes`, `max_functions`, `out_path`/`out`, `probe` | First-class GPU decompile (single VA or batch `--all`, honest backend info, optional `.gdecomp` export) |
 | `rtti_gpu_bench` | `path` | CPU vs GPU RTTI |
 | `process_list` / `process_attach` / `process_launch` / `process_resume` / `process_detach` / `process_modules` / `process_read` / `process_resolve` / `process_regions` | pid / image / session / `mode` / module / rva / max | Live Process Bridge (Windows; default observe) |
 | `process_break_set` / `_clear` / `_list` / `process_continue` / `process_pause` / `process_wait` / `process_step_into` / `_over` / `process_threads` / `process_thread_context_get` / `_set` / `process_stack` | session / addr / thread_id / timeout_ms | Debug mode (`tool_surface >= 7`) |
 | `process_scan` / `process_watch_expr` / `process_vtable_probe` / `process_export_snapshot` | session / aob / expr / addr | Live data discovery (`tool_surface >= 7`) |
-| `net_dig` / `net_playbook` | path / pid / host / ioc / alert_id / execute / live | Dig playbooks + closed-loop (`tool_surface >= 8`; see [ghidnet.md](ghidnet.md)) |
-| `net_connections` / `net_owners` | pid / path / proto / max | Host socket → owner (airgap refuses) |
+| `net_dig` / `net_playbook` / `net_decompile_target` | path / pid / host / ioc / alert_id / execute / live / engine | Dig playbooks, closed-loop alert triage, and direct target binary decompile (`tool_surface >= 8`; see [ghidnet.md](ghidnet.md)) |
+| `net_connections` / `net_owners` | pid / path / proto / max | Enriched host socket → owner / binary / interface / peer (airgap refuses) |
 | `net_ifaces` / `net_capture_start` / `_stop` / `_status` / `net_flows` | iface / filter / session_id / replay_path | ghidnetcap live or replay (airgap refuses; live `privilege_required`) |
-| `net_detect` / `net_alerts` | pcap / optional `rules` / max | GNR/ET detect; omit `rules` → active pack + minimal; IDS records only |
-| `net_rules_list` / `net_rules_load` / `net_rules_check` / `net_rules_update` | path / `from_archive` / `url` / `et_version` / `dest` | List/check packs; one-click ET Open install (same as CLI/GUI) |
+| `net_detect` / `net_alerts` | `pcap` or `payload_file` / optional `rules` / max | GNR/ET detect; omit `rules` → active pack + minimal; IDS records only |
+| `net_rules_list` / `net_rules_active` / `net_rules_load` / `net_rules_check` / `net_rules_install` / `net_rules_update` | path (file or dir) / `from_archive` / `url` / `et_version` / `dest` | Directory-aware check/load, active pack info, one-click ET Open install |
 | `net_pivots` | pcap | DNS / TLS SNI / HTTP / SMB pivots |
-| `net_ips_status` / `net_ips_list` / `net_ips_block` / `net_ips_unblock` | ip / port / id | Wave-1 ALE IPS; block/unblock destructive |
+| `net_ips_status` / `net_ips_enable` / `net_ips_disable` / `net_ips_list` / `net_ips_block` / `net_ips_unblock` / `net_ips_clear` | ip / port / id / policy_path | Wave-1 ALE IPS (honest `privilege_required` / `unsupported` when unelevated or non-Windows) |
+| `net_decision` / `net_allowlist` | `alert_id` / `action` / `op` (`list`\|`add`\|`remove`) | Interactive alert decisions and persistent allowlist CRUD |
 | `net_quarantine_list` / `plan` / `apply` / `restore` / `open` | id / path / **confirm** | GRNQ vault; apply requires `confirm:true` |
 | `net_job_get` | job_id | **Stub** — do not rely on async dig jobs yet |
 
@@ -666,6 +674,10 @@ Add `--json` for structured stdout.
 | Help | `ghidrust help` |
 | Version | `ghidrust version` / `--version` / `-V` `[--json]` (package + `tool_surface`) |
 | Load | `ghidrust load <path\|--project DIR --file-id ID>` |
+| Info & sections | `ghidrust info <path> [--json]` / `ghidrust sections <path> [--json]` |
+| Functions, symbols, exports | `ghidrust functions <path> [--filter F] [--limit N]` / `symbols` / `exports` |
+| Entropy, relocations, CFG | `ghidrust entropy <path> [--window N]` / `relocations <path>` / `cfg <path> [--va HEX] [--count N]` |
+| Memory / text search | `ghidrust search <path> (--hex PAT \| --text QUERY) [--case-sensitive] [--limit N]` |
 | Disasm | `ghidrust disasm <path> [--addr HEX] [--count N] [--skip-bad] [--linear\|--flow] [--brief\|--pretty] [--arch ARCH] [--mode MODE] [--syntax SYNTAX] [--detail] [--no-detail] [--detail-real] [--skipdata] [--skipdata-mnemonic S] [--skipdata-size N] [--unsigned-imm] [--only-offset-branch] [--litbase HEX] [--mnem-override ID:MNEM]… [--out FILE] [--json]` |
 | Decode support | `ghidrust decode-support [--json]` |
 | Decode query | `ghidrust decode-query --query NAME [--arch] [--mode] [--id] [--index] [--bytes HEX] [--addr HEX] [--detail] [--json]` |
@@ -686,17 +698,18 @@ Add `--json` for structured stdout.
 | List analyzers | `ghidrust analyzers` |
 | **Analyze** | `ghidrust analyze <path> [--analyzers a,b \| --analyzer NAME …] [--gpu]` |
 | Bulk bench | `ghidrust bulk-bench <path>` |
-| Decompile (Stage-1 default; `--follow-stub` for IL2CPP; metrics with `--verbose`) | `ghidrust decompile <path> [--addr HEX] [--follow-stub] [--verbose]` |
+| Decompile (Stage-1 default; `--engine stage1\|stage0\|stage05\|gpu`, `--all`, `--follow-stub`) | `ghidrust decompile <path> [--addr HEX] [--engine stage1\|stage0\|stage05\|gpu] [--all] [--follow-stub] [--verbose]` |
 | Decompile (Stage-0 CFG scaffolding, oracle) | `ghidrust decompile <path> --stage0` |
 | Decompile (Stage-0.5 IR-informed, oracle) | `ghidrust decompile <path> --stage05` |
 | Decompile bench (Stage-0 vs Stage-0.5 vs Stage-1) | `ghidrust decompile-bench <path> [--functions N] [--count N] [--out F]` |
 | head-to-head (shared-entry, Stage-1) | `ghidrust -headtohead <path> [-- DIR] [--captured JSON] [--out F]` |
-| **GPU decompile** | `ghidrust gpu-decompile <path> [--addr HEX] [--out F] [--metrics F]` |
+| **GPU info / probe** | `ghidrust gpu-info [--json]` |
+| **GPU decompile** | `ghidrust gpu-decompile <path> [--va\|--addr HEX] [--all] [--max-functions N] [--max-bytes N] [--out F.gdecomp] [--probe] [--json]` |
 | RE bench | `ghidrust re-bench <path>` |
 | Analyzer CPU/GPU matrix bench | `ghidrust analyzer-bench <path> [--large] [--out F]` |
 | Strategy matrix | `ghidrust analyzer-bench-matrix` |
 | **RTTI GPU bench** | `ghidrust rtti-gpu-bench <path> [--out F]` |
-| Project | `create\|open\|import\|list\|analyze\|export` (analyze supports `--analyzer` / `--gpu`) |
+| Project | `create\|open\|import\|list\|analyze\|annotate\|export` (analyze supports `--analyzer` / `--gpu`; annotate persists rename/comment/tag/bookmark) |
 | MCP | `ghidrust mcp` |
 
 ### Recipes

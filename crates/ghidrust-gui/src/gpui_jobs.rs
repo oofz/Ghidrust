@@ -101,6 +101,16 @@ impl PaneCacheBundle {
     }
 }
 
+/// Action to execute automatically on the UI thread once a background binary load completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PostLoadAction {
+    #[default]
+    None,
+    AutoAnalyze,
+    OpenAnalyzeDialog,
+    GpuBatchDecompile,
+}
+
 /// High-level background work requests emitted by `gpui_click::perform` when
 /// running inside the live GPUI window (`arm_os == true`).
 #[derive(Debug, Clone)]
@@ -112,6 +122,8 @@ pub(crate) enum PendingJobRequest {
         mark_analyzed: bool,
         /// Optional left tab to focus after completion (e.g. `"strings"`).
         focus_left_tab: Option<String>,
+        /// When true, automatically open `Dialog::Gpu` and start GPU Batch Decompile after completion.
+        gpu_batch_after: bool,
     },
     CancelAnalysis,
     LoadPath {
@@ -122,7 +134,7 @@ pub(crate) enum PendingJobRequest {
     },
     LoadProjectFile {
         file_id: String,
-        auto_analyze: bool,
+        post_action: PostLoadAction,
     },
     ImportProjectFiles {
         paths: Vec<PathBuf>,
@@ -132,6 +144,11 @@ pub(crate) enum PendingJobRequest {
         engine: DecompEngine,
         force: bool,
     },
+    StartGpuBatch {
+        max_bytes: usize,
+        max_functions: Option<usize>,
+    },
+    CancelGpuBatch,
     RunSearch {
         kind: SearchJobKind,
     },
@@ -165,6 +182,7 @@ pub(crate) struct AnalysisProgressSnapshot {
     pub use_gpu: bool,
     pub mark_analyzed: bool,
     pub focus_left_tab: Option<String>,
+    pub gpu_batch_after: bool,
     pub functions_found: usize,
     pub strings_found: usize,
     pub xrefs_found: usize,
@@ -294,6 +312,7 @@ pub(crate) struct AnalysisJobSpec {
     pub use_gpu: bool,
     pub mark_analyzed: bool,
     pub focus_left_tab: Option<String>,
+    pub gpu_batch_after: bool,
     pub focus_va: Option<u64>,
     pub decomp_engine: DecompEngine,
     pub project_save: Option<(Project, String, DecodeUiOpts)>,
@@ -328,6 +347,7 @@ impl AnalysisJobHandle {
         let use_gpu = spec.use_gpu;
         let mark_analyzed = spec.mark_analyzed;
         let focus_left_tab = spec.focus_left_tab.clone();
+        let gpu_batch_after = spec.gpu_batch_after;
 
         std::thread::Builder::new()
             .name("ghidrust-gpui-analysis".into())
@@ -348,6 +368,7 @@ impl AnalysisJobHandle {
                 use_gpu,
                 mark_analyzed,
                 focus_left_tab,
+                gpu_batch_after,
                 functions_found: initial_fn,
                 strings_found: 0,
                 xrefs_found: initial_xref,
@@ -591,7 +612,7 @@ pub(crate) enum LoadKind {
     ProjectFile {
         project: Project,
         file_id: String,
-        auto_analyze: bool,
+        post_action: PostLoadAction,
     },
     ImportProjectFiles {
         project: Project,
@@ -606,7 +627,7 @@ pub(crate) enum LoadMsg {
         binary_path: Option<PathBuf>,
         updated_project: Option<Project>,
         has_saved_analysis: bool,
-        auto_analyze_after: bool,
+        post_action: PostLoadAction,
         source_label: String,
         imported: bool,
         run_decomp: bool,
@@ -629,7 +650,7 @@ pub(crate) enum LoadMsg {
 pub(crate) struct LoadJobHandle {
     pub job_id: u64,
     pub label: String,
-    pub auto_analyze: bool,
+    pub post_action: PostLoadAction,
     pub started_at: Instant,
     pub cancel: Arc<AtomicBool>,
     pub rx: Receiver<LoadMsg>,
@@ -642,11 +663,16 @@ impl LoadJobHandle {
         kind: LoadKind,
         decomp_engine: DecompEngine,
     ) -> Result<Self, String> {
-        let auto_analyze = match &kind {
-            LoadKind::Path { auto_analyze, .. } | LoadKind::ProjectFile { auto_analyze, .. } => {
-                *auto_analyze
+        let post_action = match &kind {
+            LoadKind::Path { auto_analyze, .. } => {
+                if *auto_analyze {
+                    PostLoadAction::AutoAnalyze
+                } else {
+                    PostLoadAction::None
+                }
             }
-            LoadKind::ImportProjectFiles { .. } => false,
+            LoadKind::ProjectFile { post_action, .. } => *post_action,
+            LoadKind::ImportProjectFiles { .. } => PostLoadAction::None,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = Arc::clone(&cancel);
@@ -663,7 +689,7 @@ impl LoadJobHandle {
         Ok(Self {
             job_id,
             label,
-            auto_analyze,
+            post_action,
             started_at,
             cancel,
             rx,
@@ -709,7 +735,7 @@ fn run_load_worker(
             Option<PathBuf>,
             Option<Project>,
             bool,
-            bool,
+            PostLoadAction,
             String,
             bool,
             bool,
@@ -728,7 +754,11 @@ fn run_load_worker(
                     Some(path),
                     None,
                     false,
-                    auto_analyze,
+                    if auto_analyze {
+                        PostLoadAction::AutoAnalyze
+                    } else {
+                        PostLoadAction::None
+                    },
                     label,
                     false,
                     run_decomp,
@@ -738,7 +768,7 @@ fn run_load_worker(
         LoadKind::ProjectFile {
             mut project,
             file_id,
-            auto_analyze,
+            post_action,
         } => {
             if let Err(e) = project.set_active(&file_id) {
                 Err(format!("error: {e}"))
@@ -756,10 +786,10 @@ fn run_load_worker(
                         Some(bin),
                         Some(project),
                         saved.is_some(),
-                        auto_analyze,
+                        post_action,
                         String::new(),
                         false,
-                        true,
+                        false,
                     )),
                     Err(e) => Err(format!("error: {e}")),
                 }
@@ -805,10 +835,10 @@ fn run_load_worker(
                     Some(bin),
                     Some(project),
                     has_saved,
-                    false,
+                    PostLoadAction::None,
                     String::new(),
                     true,
-                    true,
+                    false,
                 )),
                 None => Err("Import cancelled".into()),
             }
@@ -826,7 +856,7 @@ fn run_load_worker(
             binary_path,
             updated_project,
             has_saved_analysis,
-            auto_analyze_after,
+            post_action,
             source_label,
             imported,
             run_decomp,
@@ -851,7 +881,7 @@ fn run_load_worker(
                 binary_path,
                 updated_project,
                 has_saved_analysis,
-                auto_analyze_after,
+                post_action,
                 source_label,
                 imported,
                 run_decomp,
@@ -1392,6 +1422,266 @@ impl DebugJobHandle {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 7. Background GPU Batch Decompile Worker (Streaming + Cooperative Cancel)
+// ---------------------------------------------------------------------------
+
+/// Live progress snapshot displayed in the GPU Decompile panel, Reverse header,
+/// and bottom status bar while batch GPU decompile runs off the UI thread.
+#[derive(Debug, Clone)]
+pub(crate) struct GpuBatchProgressSnapshot {
+    pub job_id: u64,
+    #[allow(dead_code)]
+    pub program_gen: u64,
+    pub binary_name: String,
+    pub total_functions: usize,
+    pub completed_functions: usize,
+    pub last_function_name: String,
+    #[allow(dead_code)]
+    pub last_function_va: u64,
+    pub cancelling: bool,
+    pub started_at: Instant,
+    pub backend: ghidrust_decomp::GpuBackendInfo,
+    #[allow(dead_code)]
+    pub worker_thread: Option<ThreadId>,
+}
+
+impl GpuBatchProgressSnapshot {
+    pub(crate) fn elapsed_secs(&self) -> f32 {
+        self.started_at.elapsed().as_secs_f32()
+    }
+
+    pub(crate) fn fraction(&self) -> f32 {
+        if self.total_functions == 0 {
+            return 0.0;
+        }
+        (self.completed_functions as f32 / self.total_functions as f32).clamp(0.0, 1.0)
+    }
+
+    pub(crate) fn progress_label(&self) -> String {
+        let secs = self.elapsed_secs();
+        let done = self.completed_functions.min(self.total_functions);
+        let total = self.total_functions.max(1);
+        if self.cancelling {
+            format!("Cancelling GPU Batch · {done}/{total} functions · {secs:.1}s")
+        } else {
+            format!("GPU Batch · {done}/{total} functions · {secs:.1}s")
+        }
+    }
+}
+
+pub(crate) enum GpuBatchMsg {
+    Started {
+        #[allow(dead_code)]
+        job_id: u64,
+        total_functions: usize,
+        backend: ghidrust_decomp::GpuBackendInfo,
+        worker_thread: ThreadId,
+    },
+    FunctionDone {
+        #[allow(dead_code)]
+        job_id: u64,
+        program_gen: u64,
+        completed: usize,
+        total: usize,
+        record: DecompRecord,
+    },
+    Finished {
+        job_id: u64,
+        program_gen: u64,
+        report: ghidrust_decomp::GpuDecompileBatchReport,
+        records: Vec<DecompRecord>,
+        #[allow(dead_code)]
+        worker_thread: ThreadId,
+    },
+    Error {
+        #[allow(dead_code)]
+        job_id: u64,
+        #[allow(dead_code)]
+        program_gen: u64,
+        error: String,
+    },
+}
+
+pub(crate) struct GpuBatchJobHandle {
+    pub snapshot: GpuBatchProgressSnapshot,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<GpuBatchMsg>,
+}
+
+impl GpuBatchJobHandle {
+    pub(crate) fn spawn(
+        job_id: u64,
+        program_gen: u64,
+        program: Arc<Program>,
+        max_bytes: usize,
+        max_functions: Option<usize>,
+    ) -> Result<Self, String> {
+        let total_estimate =
+            ghidrust_decomp::discover_gpu_batch_targets(&program, max_functions).len();
+        let binary_name = program.name.clone();
+        let started_at = Instant::now();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_worker = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel::<GpuBatchMsg>();
+
+        std::thread::Builder::new()
+            .name("ghidrust-gpui-gpu-batch".into())
+            .spawn(move || {
+                run_gpu_batch_worker(
+                    job_id,
+                    program_gen,
+                    program,
+                    max_bytes,
+                    max_functions,
+                    cancel_worker,
+                    tx,
+                );
+            })
+            .map_err(|e| format!("failed to spawn GPU batch worker: {e}"))?;
+
+        Ok(Self {
+            snapshot: GpuBatchProgressSnapshot {
+                job_id,
+                program_gen,
+                binary_name,
+                total_functions: total_estimate,
+                completed_functions: 0,
+                last_function_name: String::new(),
+                last_function_va: 0,
+                cancelling: false,
+                started_at,
+                backend: ghidrust_decomp::GpuBackendInfo::cpu_fallback("probing backend…"),
+                worker_thread: None,
+            },
+            cancel,
+            rx,
+        })
+    }
+
+    pub(crate) fn request_cancel(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.snapshot.cancelling = true;
+    }
+
+    pub(crate) fn drain(&mut self) -> Vec<GpuBatchMsg> {
+        let mut out = Vec::new();
+        while let Ok(msg) = self.rx.try_recv() {
+            match &msg {
+                GpuBatchMsg::Started {
+                    total_functions,
+                    backend,
+                    worker_thread,
+                    ..
+                } => {
+                    self.snapshot.total_functions = *total_functions;
+                    self.snapshot.backend = backend.clone();
+                    self.snapshot.worker_thread = Some(*worker_thread);
+                }
+                GpuBatchMsg::FunctionDone {
+                    completed,
+                    total,
+                    record,
+                    ..
+                } => {
+                    self.snapshot.completed_functions = *completed;
+                    self.snapshot.total_functions = *total;
+                    self.snapshot.last_function_name = record.fn_name.clone();
+                    self.snapshot.last_function_va = record.entry_va;
+                }
+                GpuBatchMsg::Finished { report, .. } => {
+                    self.snapshot.completed_functions = report.functions_decompiled;
+                    self.snapshot.total_functions = report.total_functions;
+                }
+                GpuBatchMsg::Error { .. } => {}
+            }
+            out.push(msg);
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recv_blocking(&self) -> Result<GpuBatchMsg, RecvError> {
+        self.rx.recv()
+    }
+}
+
+fn run_gpu_batch_worker(
+    job_id: u64,
+    program_gen: u64,
+    program: Arc<Program>,
+    max_bytes: usize,
+    max_functions: Option<usize>,
+    cancel: Arc<AtomicBool>,
+    tx: mpsc::Sender<GpuBatchMsg>,
+) {
+    let worker_thread = std::thread::current().id();
+    let backend = ghidrust_decomp::probe_gpu_backend();
+    let total_functions =
+        ghidrust_decomp::discover_gpu_batch_targets(&program, max_functions).len();
+    let _ = tx.send(GpuBatchMsg::Started {
+        job_id,
+        total_functions,
+        backend: backend.clone(),
+        worker_thread,
+    });
+
+    let backend_for_stream = backend.clone();
+    let result = ghidrust_decomp::gpu_decompile_program_batch_streaming(
+        &program,
+        max_bytes,
+        max_functions,
+        Some(cancel.as_ref()),
+        |completed, total, func| {
+            let rec = DecompRecord::from_gpu_function(func, backend_for_stream.clone(), None);
+            let _ = tx.send(GpuBatchMsg::FunctionDone {
+                job_id,
+                program_gen,
+                completed,
+                total,
+                record: rec,
+            });
+        },
+    );
+
+    match result {
+        Ok(report) => {
+            let final_backend = ghidrust_decomp::GpuBackendInfo {
+                mode: report.backend_mode,
+                backend: report.backend.clone(),
+                adapter: report.adapter.clone(),
+                api: report.api.clone(),
+                hardware_gpu: report.hardware_gpu,
+                summary: if report.hardware_gpu {
+                    format!("Detected device: {} ({})", report.adapter, report.api)
+                } else {
+                    "CPU fallback — no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU".into()
+                },
+                fallback_reason: report.fallback_reason.clone(),
+            };
+            let final_records: Vec<DecompRecord> = report
+                .functions
+                .iter()
+                .map(|f| DecompRecord::from_gpu_function(f, final_backend.clone(), None))
+                .collect();
+            let _ = tx.send(GpuBatchMsg::Finished {
+                job_id,
+                program_gen,
+                report,
+                records: final_records,
+                worker_thread,
+            });
+        }
+        Err(error) => {
+            let _ = tx.send(GpuBatchMsg::Error {
+                job_id,
+                program_gen,
+                error,
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1420,6 +1710,7 @@ mod tests {
             use_gpu: false,
             mark_analyzed: true,
             focus_left_tab: None,
+            gpu_batch_after: false,
             focus_va: None,
             decomp_engine: DecompEngine::Stage1,
             project_save: None,
@@ -1506,6 +1797,7 @@ mod tests {
             use_gpu: false,
             mark_analyzed: true,
             focus_left_tab: None,
+            gpu_batch_after: false,
             focus_va: None,
             decomp_engine: DecompEngine::Stage1,
             project_save: None,
@@ -1571,24 +1863,25 @@ mod tests {
             LoadKind::ProjectFile {
                 project,
                 file_id: entry.id.clone(),
-                auto_analyze: true,
+                post_action: PostLoadAction::AutoAnalyze,
             },
             DecompEngine::Stage1,
         )
         .expect("spawn loader");
+        assert_eq!(loader.post_action, PostLoadAction::AutoAnalyze);
 
         let loaded = loader.recv_blocking().expect("load msg");
-        let (prog, auto_analyze_after, rev_cache, decomp_rec, load_tid) = match loaded {
+        let (prog, post_action, rev_cache, decomp_rec, load_tid) = match loaded {
             LoadMsg::Finished {
                 program,
-                auto_analyze_after,
+                post_action,
                 reverse_cache,
                 decomp_record,
                 worker_thread,
                 ..
             } => (
                 program,
-                auto_analyze_after,
+                post_action,
                 reverse_cache,
                 decomp_record,
                 worker_thread,
@@ -1598,9 +1891,12 @@ mod tests {
         };
 
         assert_ne!(load_tid, caller_tid, "loader must run on worker thread");
-        assert!(auto_analyze_after);
+        assert_eq!(post_action, PostLoadAction::AutoAnalyze);
         assert!(rev_cache.stats.section_count >= 1);
-        assert!(decomp_rec.is_some());
+        assert!(
+            decomp_rec.is_none(),
+            "ProjectFile load must not silently run Stage-1 CPU decompilation"
+        );
 
         // Chain into background Auto Analysis exactly as Shell::poll_load_job does.
         let defaults: Vec<String> = ghidrust_core::analyzer_catalog()
@@ -1615,6 +1911,7 @@ mod tests {
             use_gpu: false,
             mark_analyzed: true,
             focus_left_tab: None,
+            gpu_batch_after: false,
             focus_va: None,
             decomp_engine: DecompEngine::Stage1,
             project_save: None,
@@ -1698,5 +1995,168 @@ mod tests {
         assert_ne!(res.worker_thread, caller_tid);
         assert_eq!(res.tool, "strings");
         assert!(res.status.starts_with("Strings:"));
+    }
+
+    #[test]
+    fn gpu_batch_worker_runs_off_thread_streams_functions_and_completes() {
+        let caller_tid = std::thread::current().id();
+        let mut prog = load_path(fixture("analysis_lab.pe")).expect("load fixture");
+        let _ = ghidrust_core::run_analyzers(&mut prog, &["Function Start Search"]).expect("fn");
+        let prog = Arc::new(prog);
+
+        let job = GpuBatchJobHandle::spawn(42, 7, Arc::clone(&prog), 256 * 1024, None)
+            .expect("spawn GPU batch worker");
+
+        let mut saw_started = false;
+        let mut streamed_records = Vec::new();
+        let finished_payload;
+
+        loop {
+            match job.recv_blocking().expect("gpu batch msg") {
+                GpuBatchMsg::Started {
+                    job_id,
+                    total_functions,
+                    backend,
+                    worker_thread,
+                } => {
+                    assert_eq!(job_id, 42);
+                    assert_ne!(worker_thread, caller_tid, "must run off UI thread");
+                    assert!(total_functions >= 2, "expected >=2 functions, got {total_functions}");
+                    assert!(!backend.summary.is_empty());
+                    saw_started = true;
+                }
+                GpuBatchMsg::FunctionDone {
+                    program_gen,
+                    completed,
+                    total,
+                    record,
+                    ..
+                } => {
+                    assert_eq!(program_gen, 7);
+                    assert!(completed >= 1 && completed <= total);
+                    assert_eq!(record.engine, DecompEngine::Gpu);
+                    assert!(!record.pseudo_c.trim().is_empty());
+                    assert!(record.gpu_backend.is_some());
+                    assert!(record.elapsed_ms.is_some());
+                    assert!(record.ir_count.is_some());
+                    assert!(record.badge_label().starts_with("Decompiled · GPU"));
+                    streamed_records.push(record);
+                }
+                GpuBatchMsg::Finished {
+                    job_id,
+                    program_gen,
+                    report,
+                    records,
+                    worker_thread,
+                } => {
+                    assert_eq!(job_id, 42);
+                    assert_eq!(program_gen, 7);
+                    assert_ne!(worker_thread, caller_tid);
+                    finished_payload = Some((report, records));
+                    break;
+                }
+                GpuBatchMsg::Error { error, .. } => panic!("unexpected GPU batch error: {error}"),
+            }
+        }
+
+        assert!(saw_started);
+        let (report, final_records) = finished_payload.expect("Finished payload");
+        assert!(!report.cancelled);
+        assert!(report.functions_decompiled >= 2);
+        assert_eq!(streamed_records.len(), report.functions_decompiled);
+        assert_eq!(final_records.len(), report.functions_decompiled);
+    }
+
+    #[test]
+    fn gpu_batch_worker_supports_cooperative_cancel_and_progress_snapshot() {
+        let mut prog = load_path(fixture("analysis_lab.pe")).expect("load fixture");
+        let _ = ghidrust_core::run_analyzers(&mut prog, &["Function Start Search"]).expect("fn");
+        let prog = Arc::new(prog);
+
+        let mut job = GpuBatchJobHandle::spawn(43, 9, Arc::clone(&prog), 256 * 1024, None)
+            .expect("spawn GPU batch worker");
+        assert!(job.snapshot.progress_label().starts_with("GPU Batch · "));
+        assert!((0.0..=1.0).contains(&job.snapshot.fraction()));
+
+        // Request cancellation immediately and drain until completion without hanging.
+        job.request_cancel();
+        assert!(job.snapshot.cancelling);
+        assert!(job
+            .snapshot
+            .progress_label()
+            .starts_with("Cancelling GPU Batch · "));
+
+        let mut saw_finished = false;
+        let deadline = Instant::now() + std::time::Duration::from_secs(15);
+        while Instant::now() < deadline {
+            for msg in job.drain() {
+                if let GpuBatchMsg::Finished { report, .. } = msg {
+                    assert!(report.functions_decompiled <= report.total_functions);
+                    saw_finished = true;
+                }
+            }
+            if saw_finished {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(saw_finished, "cancelled GPU batch worker must terminate promptly");
+    }
+
+    #[test]
+    fn loader_worker_project_file_preserves_post_load_actions_without_silent_decomp() {
+        let dir = std::env::temp_dir().join(format!(
+            "ghidrust-gpui-jobs-post-action-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut project = Project::create(&dir, "post-action-test").expect("create project");
+        let entry = project
+            .import_file(fixture("tiny_x64.pe"))
+            .expect("import fixture");
+
+        for (idx, expected) in [
+            PostLoadAction::None,
+            PostLoadAction::OpenAnalyzeDialog,
+            PostLoadAction::GpuBatchDecompile,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let loader = LoadJobHandle::spawn(
+                100 + idx as u64,
+                entry.display_name.clone(),
+                LoadKind::ProjectFile {
+                    project: project.clone(),
+                    file_id: entry.id.clone(),
+                    post_action: expected,
+                },
+                DecompEngine::Stage1,
+            )
+            .expect("spawn loader");
+            assert_eq!(loader.post_action, expected);
+
+            match loader.recv_blocking().expect("load msg") {
+                LoadMsg::Finished {
+                    post_action,
+                    run_decomp,
+                    decomp_record,
+                    program,
+                    ..
+                } => {
+                    assert_eq!(post_action, expected);
+                    assert!(!run_decomp, "ProjectFile load must keep run_decomp=false");
+                    assert!(
+                        decomp_record.is_none(),
+                        "ProjectFile load must not silently decompile on open"
+                    );
+                    assert!(!program.name.is_empty());
+                }
+                LoadMsg::Error { error, .. } => panic!("unexpected load error: {error}"),
+                LoadMsg::Cancelled { .. } => panic!("unexpected cancel"),
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

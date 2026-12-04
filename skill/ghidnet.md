@@ -7,7 +7,7 @@ In-tree **attribute → detect → dig**. No Suricata binary, no `suricata-updat
 | Surface | Entry |
 |---------|--------|
 | MCP | `net_*` tools; `net_rules_update` for ET Open |
-| CLI | `ghidrust net help` — `ids\|dig\|playbook\|connections\|owners\|ifaces\|capture\|flows\|detect\|alerts\|rules\|pivots … [--json]` |
+| CLI | `ghidrust net help` — `ids\|dig\|playbook\|connections\|owners\|ifaces\|capture\|flows\|detect\|alerts\|rules\|pivots\|ips\|decision\|allowlist\|quarantine\|decompile-target … [--json]` |
 | GUI | **Network** menu / **Window → Network** — **IDS starts when the window opens**. Tabs Connections \| Capture \| Alerts \| Rules \| Dig |
 | Helper bin | `target/release/ghidrust-netcap` |
 | Bundled GNR | `rules/ghidrust-minimal.rules` (always merged into the active pack) |
@@ -27,12 +27,17 @@ CLI, GUI **Download / update ET Open**, and MCP `net_rules_update` share **`inst
 | `net_capture_start` | `iface`, `filter`, `pid`, `path`, `out`, `replay_path` | Returns `session_id`. Live: fail-closed `privilege_required` |
 | `net_capture_stop` / `net_capture_status` | `session_id` | |
 | `net_flows` | `session_id`, `max` | Attributed flows |
-| `net_detect` | `pcap`, optional `rules` | Omit `rules` → active ET pack + minimal. IDS records only |
+| `net_detect` | `pcap` or `payload_file`, optional `rules` | Omit `rules` → active ET pack + minimal. IDS records only |
 | `net_alerts` | `max` | Severity queue |
-| `net_rules_list` | — | `packs.minimal` / `packs.active`, `loaded`, `skipped`, `skip_reasons` |
-| `net_rules_update` | `from_archive`, `url`, `et_version`, `dest` | Fetch/install ET Open; activate pack |
-| `net_rules_load` / `net_rules_check` | `path` | Compile-check one file (`rule_count`, `skipped`) |
+| `net_rules_list` / `net_rules_active` | — | `packs.minimal` / `packs.active`, `loaded`, `skipped`, `skip_reasons` |
+| `net_rules_update` / `net_rules_install` | `from_archive`, `url`, `et_version`, `dest` | Fetch/install ET Open; activate pack |
+| `net_rules_load` / `net_rules_check` | `path` | Directory-aware (file or rules dir) compile-check (`rule_count`, `skipped`) |
 | `net_pivots` | `pcap` | DNS / TLS SNI / HTTP / SMB fields |
+| `net_ips_status` / `net_ips_enable` / `net_ips_disable` / `net_ips_list` / `net_ips_block` / `net_ips_unblock` / `net_ips_clear` | `ip`, `port`, `id`, `policy_path` | Honest `privilege_required` / `unsupported` when unelevated or non-Windows |
+| `net_decision` | `alert_id`, `action` | Apply alert decision (`allow_once` \| `always_allow` \| `block_remote` \| `quarantine`) |
+| `net_allowlist` | `op` (`list`\|`add`\|`remove`), `entry` | Manage persistent allowlist entries |
+| `net_quarantine_list` / `plan` / `apply` / `restore` / `open` | `id`, `path`, `confirm` | GRNQ vault; apply requires `confirm:true` |
+| `net_decompile_target` | `path` or `pid`, optional `va`, `engine` (`stage1`\|`stage0`\|`gpu`), `all` | Resolve target binary/PID and run decompile directly |
 | `net_job_get` | `job_id` | **Stub** today (`status: unknown`) — do not rely on async jobs |
 
 ## ET Open

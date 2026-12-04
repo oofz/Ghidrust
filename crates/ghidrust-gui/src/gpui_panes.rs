@@ -21,7 +21,7 @@ pub enum DecompEngine {
     /// Full structured SSA-C pipeline (`ghidrust_decomp::decompile_stage1_at`).
     #[default]
     Stage1,
-    /// Multi-pass GPU-accelerated decompiler (`ghidrust_decomp::gpu_decompile_to_file`).
+    /// Multi-pass GPU-accelerated decompiler (`ghidrust_decomp::gpu_decompile_function`).
     Gpu,
 }
 
@@ -54,14 +54,53 @@ pub struct DecompRecord {
     pub insn_count: usize,
     pub line_count: usize,
     pub lift_ratio: Option<f32>,
+    /// Populated when produced by `DecompEngine::Gpu` so badges & metrics report
+    /// the real hardware adapter or honest CPU fallback.
+    pub gpu_backend: Option<ghidrust_decomp::GpuBackendInfo>,
+    /// Elapsed wall-clock time in milliseconds (populated for GPU decompile runs).
+    pub elapsed_ms: Option<f64>,
+    /// GPU multipass IR operation count (populated for GPU decompile runs).
+    pub ir_count: Option<usize>,
 }
 
 impl DecompRecord {
+    /// Explicit UI badge label distinguishing hardware GPU vs honest CPU fallback.
+    pub fn badge_label(&self) -> &'static str {
+        match self.engine {
+            DecompEngine::Gpu => match &self.gpu_backend {
+                Some(info) => info.short_badge(),
+                None => "Decompiled · GPU (CPU fallback)",
+            },
+            other => other.badge_label(),
+        }
+    }
+
+    /// Build a cached `DecompRecord` from a `GpuFunctionDecompile` + backend metadata.
+    pub fn from_gpu_function(
+        func: &ghidrust_decomp::GpuFunctionDecompile,
+        backend: ghidrust_decomp::GpuBackendInfo,
+        elapsed_ms_override: Option<f64>,
+    ) -> Self {
+        Self {
+            entry_va: func.entry,
+            fn_name: func.name.clone(),
+            engine: DecompEngine::Gpu,
+            pseudo_c: func.pseudo_c.clone(),
+            block_count: func.block_count,
+            insn_count: func.insn_count.max(func.ir_count),
+            line_count: func.line_count,
+            lift_ratio: Some(func.lift_ratio),
+            gpu_backend: Some(backend),
+            elapsed_ms: Some(elapsed_ms_override.unwrap_or(func.elapsed_ms)),
+            ir_count: Some(func.ir_count),
+        }
+    }
+
     pub fn metrics_summary(&self) -> String {
         let blk = if self.block_count == 1 { "block" } else { "blocks" };
         let insn = if self.insn_count == 1 { "insn" } else { "insns" };
         let line = if self.line_count == 1 { "line" } else { "lines" };
-        match self.lift_ratio {
+        let core = match self.lift_ratio {
             Some(r) => format!(
                 "{} {blk} · {} {insn} · {} {line} · {:.0}% lifted",
                 self.block_count,
@@ -73,6 +112,23 @@ impl DecompRecord {
                 "{} {blk} · {} {insn} · {} {line}",
                 self.block_count, self.insn_count, self.line_count
             ),
+        };
+        if self.engine == DecompEngine::Gpu {
+            let backend_lbl = match &self.gpu_backend {
+                Some(info) if info.hardware_gpu => format!("GPU: {} ({})", info.adapter, info.api),
+                _ => "CPU fallback".to_string(),
+            };
+            let time_part = self
+                .elapsed_ms
+                .map(|ms| format!(" · {ms:.1} ms"))
+                .unwrap_or_default();
+            let ir_part = self
+                .ir_count
+                .map(|n| format!(" · {n} IR"))
+                .unwrap_or_default();
+            format!("{backend_lbl}{time_part}{ir_part} · {core}")
+        } else {
+            core
         }
     }
 }
@@ -624,6 +680,9 @@ pub(crate) fn decompile_with_engine(
                         insn_count: d.insn_count,
                         line_count,
                         lift_ratio: Some(rep.coverage.ratio()),
+                        gpu_backend: None,
+                        elapsed_ms: None,
+                        ir_count: None,
                     })
                 }
                 _ => decompile_with_engine(prog, entry, DecompEngine::Stage0),
@@ -642,23 +701,33 @@ pub(crate) fn decompile_with_engine(
                 insn_count: d.insn_count,
                 line_count,
                 lift_ratio: None,
+                gpu_backend: None,
+                elapsed_ms: None,
+                ir_count: None,
             })
         }
         DecompEngine::Gpu => {
-            let path = std::env::temp_dir().join("ghidrust-gpui-decompile.txt");
-            let report = ghidrust_decomp::gpu_decompile_to_file(prog, Some(entry), &path, 256)
-                .map_err(|e| e.to_string())?;
-            let line_count = report.pseudo_c.lines().count();
-            Ok(DecompRecord {
-                entry_va: entry,
-                fn_name: display_name,
-                engine: DecompEngine::Gpu,
-                pseudo_c: report.pseudo_c,
-                block_count: report.block_count,
-                insn_count: report.ir_count,
-                line_count,
-                lift_ratio: None,
-            })
+            let report = ghidrust_decomp::gpu_decompile_function(prog, Some(entry), 256)?;
+            let func = report
+                .functions
+                .first()
+                .ok_or_else(|| format!("GPU decompile returned no function at {entry:#x}"))?;
+            let backend = ghidrust_decomp::GpuBackendInfo {
+                mode: report.backend_mode,
+                backend: report.backend.clone(),
+                adapter: report.adapter.clone(),
+                api: report.api.clone(),
+                hardware_gpu: report.hardware_gpu,
+                summary: if report.hardware_gpu {
+                    format!("Detected device: {} ({})", report.adapter, report.api)
+                } else {
+                    "CPU fallback — no hardware GPU adapter detected; runs identical parallel batch pipeline on CPU".into()
+                },
+                fallback_reason: report.fallback_reason.clone(),
+            };
+            let mut rec = DecompRecord::from_gpu_function(func, backend, Some(report.elapsed_ms));
+            rec.fn_name = display_name;
+            Ok(rec)
         }
     }
 }
@@ -1831,5 +1900,67 @@ mod tests {
         assert!(st.status.starts_with("Function Tags:"), "{}", st.status);
         perform("pane.pane_register_manager", &mut st);
         assert!(st.status.starts_with("Register Manager:"), "{}", st.status);
+    }
+
+    #[test]
+    fn gpu_decompile_engine_produces_honest_record_badge_and_metrics() {
+        use super::{decompile_with_engine, DecompEngine, DecompRecord};
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/tiny_x64.pe");
+        let prog = ghidrust_core::load_path(path).expect("load fixture");
+        let entry_va = prog.entry.unwrap_or(prog.image_base);
+
+        let rec = decompile_with_engine(&prog, entry_va, DecompEngine::Gpu)
+            .expect("gpu decompile should succeed");
+        assert_eq!(rec.engine, DecompEngine::Gpu);
+        assert_eq!(rec.entry_va, entry_va);
+        assert!(!rec.pseudo_c.trim().is_empty());
+        assert!(rec.gpu_backend.is_some());
+        assert!(rec.elapsed_ms.is_some());
+        assert!(rec.ir_count.is_some());
+
+        let backend = rec.gpu_backend.as_ref().unwrap();
+        let badge = rec.badge_label();
+        if backend.hardware_gpu {
+            assert_eq!(badge, "Decompiled · GPU");
+            assert!(rec.metrics_summary().contains("GPU:"));
+        } else {
+            assert_eq!(badge, "Decompiled · GPU (CPU fallback)");
+            assert!(rec.metrics_summary().contains("CPU fallback"));
+        }
+        assert!(rec.metrics_summary().contains("ms"));
+        assert!(rec.metrics_summary().contains("IR"));
+
+        // Verify synthetic hardware GPU metadata produces hardware badge and adapter string.
+        let fake_hw = ghidrust_decomp::GpuBackendInfo {
+            mode: ghidrust_decomp::GpuBackendMode::GpuHardware,
+            backend: "gpu_vram_multipass".into(),
+            adapter: "RTX 4090".into(),
+            api: "Vulkan".into(),
+            hardware_gpu: true,
+            summary: "Detected device: RTX 4090 (Vulkan)".into(),
+            fallback_reason: None,
+        };
+        let fake_func = ghidrust_decomp::GpuFunctionDecompile {
+            entry: entry_va,
+            entry_hex: format!("{entry_va:#x}"),
+            name: "sub_test".into(),
+            pseudo_c: "void sub_test(void) { return; }\n".into(),
+            ir_count: 12,
+            block_count: 1,
+            edge_count: 0,
+            insn_count: 4,
+            line_count: 1,
+            lift_ratio: 1.0,
+            elapsed_ms: 0.7,
+            mid_pipeline_host_reads: 0,
+            pcie_upload_ms: 0.1,
+            device_ms: 0.5,
+            pcie_download_ms: 0.1,
+        };
+        let hw_rec = DecompRecord::from_gpu_function(&fake_func, fake_hw, None);
+        assert_eq!(hw_rec.badge_label(), "Decompiled · GPU");
+        assert!(hw_rec.metrics_summary().contains("GPU: RTX 4090 (Vulkan)"));
+        assert!(hw_rec.metrics_summary().contains("12 IR"));
     }
 }

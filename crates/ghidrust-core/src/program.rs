@@ -50,7 +50,7 @@ pub struct FunctionInfo {
     /// Stack locals as "offset:size" or name.
     pub stack_locals: Vec<String>,
     /// Origin of this function record (`pdata`, `export`, `prologue`, …).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub seed_kind: Option<FunctionSeedKind>,
 }
 
